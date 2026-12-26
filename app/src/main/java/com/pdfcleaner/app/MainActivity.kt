@@ -13,7 +13,6 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
-import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -60,6 +59,9 @@ class MainActivity : BridgeActivity() {
 
     private var chooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingSave: File? = null
+    private val folderResult = AtomicReference("")
+    private val updateResult = AtomicReference("")
+    private val checkingUpdate = AtomicBoolean(false)
     private var treeUri: Uri? = null
     private val importing = AtomicBoolean(false)
     private val incomingStream = AtomicReference<InputStream?>(null)
@@ -101,8 +103,9 @@ class MainActivity : BridgeActivity() {
             } else {
                 json.put("ok", false)
             }
+            folderResult.set(json.toString())
             web.evaluateJavascript(
-                "window.__onFolderPicked && window.__onFolderPicked(${JSONObject.quote(json.toString())})", null
+                "window.__onFolderPicked && window.__onFolderPicked(AndroidBridge.takeFolderResult())", null
             )
         }
 
@@ -123,12 +126,12 @@ class MainActivity : BridgeActivity() {
             pendingSave = null
             val target = result.data?.data
             if (src == null) return@registerForActivityResult
-            if (result.resultCode == RESULT_OK && target != null) {
+            if (result.resultCode == RESULT_OK && target?.scheme == "content") {
                 Thread {
                     try {
-                        contentResolver.openOutputStream(target, "w")?.use { out ->
+                        contentResolver.openOutputStream(target, "wt")?.use { out ->
                             src.inputStream().use { it.copyTo(out) }
-                        }
+                        } ?: throw IOException("Cannot write the selected document")
                         toast("Saved")
                     } catch (e: Exception) {
                         toast("Couldn't save: ${e.message}")
@@ -154,11 +157,7 @@ class MainActivity : BridgeActivity() {
         root.setBackgroundColor(ContextCompat.getColor(this, R.color.page_bg))
         applySystemBars()
 
-        // Debuggable builds can be inspected from chrome://inspect.
-        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            WebView.setWebContentsDebuggingEnabled(true)
-        }
-
+        // Capacitor configures WebView debugging from the build debug flag.
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true          // remembers your settings (never passwords or PDFs)
@@ -176,7 +175,8 @@ class MainActivity : BridgeActivity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 // The page may only load its own bundled files. Anything else is blocked, so the part of
                 // the app that handles your PDFs can never reach the internet.
-                if (request.url.host != HOST) {
+                if (request.url.scheme != "https" || request.url.encodedAuthority != HOST ||
+                    request.url.path?.startsWith("/_capacitor_") == true) {
                     return WebResourceResponse(
                         "text/plain", "utf-8", 403, "Blocked",
                         emptyMap(), ByteArrayInputStream(ByteArray(0))
@@ -190,11 +190,10 @@ class MainActivity : BridgeActivity() {
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (request.url.host == HOST) return false
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, request.url))
-                } catch (_: Exception) { /* no handler */ }
-                return true
+                // Only the bundled entry point may host the native bridge.
+                val url = request.url
+                return !request.isForMainFrame || url.scheme != "https" || url.encodedAuthority != HOST ||
+                    url.path !in listOf("/", "/index.html")
             }
         })
         web.webChromeClient = object : BridgeWebChromeClient(bridge) {
@@ -220,7 +219,6 @@ class MainActivity : BridgeActivity() {
             }
 
             override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
-                Log.d("PDFCleaner", "${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})")
                 return true
             }
         }
@@ -362,16 +360,23 @@ class MainActivity : BridgeActivity() {
 
         private var out: FileOutputStream? = null
         private var tmp: File? = null
-        private var mime: String = "application/octet-stream"
+        private var mime: String = "application/pdf"
+        private var display: String = "output.pdf"
 
         @JavascriptInterface
         fun begin(name: String, mimeType: String) {
             out?.close()
             val dir = File(cacheDir, "export").apply { mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }              // drop earlier exports
+            // A pending share or batch save can still be reading the previous file.
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
             val safe = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").ifBlank { "output.pdf" }
-            tmp = File(dir, safe)
-            mime = mimeType
+            val zip = mimeType == "application/zip"
+            val extension = if (zip) ".zip" else ".pdf"
+            mime = if (zip) "application/zip" else "application/pdf"
+            display = if (safe.endsWith(extension, ignoreCase = true)) safe else safe + extension
+            // User-visible labels never become filesystem paths.
+            tmp = File.createTempFile("export-", extension, dir)
             out = FileOutputStream(tmp)
         }
 
@@ -386,13 +391,16 @@ class MainActivity : BridgeActivity() {
             out?.close()
             out = null
             val file = tmp ?: return
+            tmp = null
+            val name = display
+            val type = mime
             runOnUiThread {
                 try {
                     when (mode) {
-                        "share" -> shareFile(file, mime)
-                        "folder" -> saveToFolder(file, mime, false)
-                        "folder_quiet" -> saveToFolder(file, mime, true)
-                        else -> saveFile(file, mime)
+                        "share" -> shareFile(file, type, name)
+                        "folder" -> saveToFolder(file, type, name, false)
+                        "folder_quiet" -> saveToFolder(file, type, name, true)
+                        else -> saveFile(file, type, name)
                     }
                 } catch (e: Exception) {
                     toast("Couldn't ${if (mode == "share") "share" else "save"}: ${e.message}")
@@ -423,14 +431,22 @@ class MainActivity : BridgeActivity() {
         @JavascriptInterface
         fun getVersion(): String = appVersion()
 
+        @JavascriptInterface
+        fun takeFolderResult(): String = folderResult.getAndSet("")
+
+        @JavascriptInterface
+        fun takeUpdateResult(): String = updateResult.getAndSet("")
+
         /** Starts an update check; the result arrives via window.__onUpdateResult(json). */
         @JavascriptInterface
         fun checkUpdate() {
+            if (!checkingUpdate.compareAndSet(false, true)) return
             Thread {
-                val json = fetchUpdateInfo()
+                updateResult.set(fetchUpdateInfo())
                 runOnUiThread {
+                    checkingUpdate.set(false)
                     web.evaluateJavascript(
-                        "window.__onUpdateResult && window.__onUpdateResult(${JSONObject.quote(json)})", null
+                        "window.__onUpdateResult && window.__onUpdateResult(AndroidBridge.takeUpdateResult())", null
                     )
                 }
             }.start()
@@ -503,6 +519,7 @@ class MainActivity : BridgeActivity() {
         var conn: HttpURLConnection? = null
         try {
             conn = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = 10000
                 readTimeout = 10000
                 setRequestProperty("Accept", "application/vnd.github+json")
@@ -558,16 +575,16 @@ class MainActivity : BridgeActivity() {
     }
 
     /** Writes a finished file into the folder the user picked. */
-    private fun saveToFolder(file: File, mime: String, quiet: Boolean = false) {
+    private fun saveToFolder(file: File, mime: String, name: String, quiet: Boolean = false) {
         val tree = treeUri
         if (tree == null) {
-            saveFile(file, mime)
+            saveFile(file, mime, name)
             return
         }
         Thread {
             try {
                 val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-                val doc = DocumentsContract.createDocument(contentResolver, parent, mime, file.name)
+                val doc = DocumentsContract.createDocument(contentResolver, parent, mime, name)
                     ?: throw IOException("Can't create the file")
                 contentResolver.openOutputStream(doc, "w")?.use { out ->
                     file.inputStream().use { it.copyTo(out) }
@@ -580,24 +597,24 @@ class MainActivity : BridgeActivity() {
         }.start()
     }
 
-    private fun saveFile(file: File, mime: String) {
+    private fun saveFile(file: File, mime: String, name: String) {
         pendingSave = file
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = mime
-            putExtra(Intent.EXTRA_TITLE, file.name)
+            putExtra(Intent.EXTRA_TITLE, name)
         }
         saveLauncher.launch(intent)
     }
 
-    private fun shareFile(file: File, mime: String) {
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    private fun shareFile(file: File, mime: String, name: String) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file, name)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(send, file.name))
+        startActivity(Intent.createChooser(send, name))
     }
 
     companion object {

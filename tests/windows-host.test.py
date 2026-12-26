@@ -93,6 +93,11 @@ class WindowsTests(unittest.TestCase):
                     self.assertEqual(probe(Origin="https://example.com"), 403)
                     self.assertEqual(probe(Host="example.com"), 403)
                     self.assertEqual(probe(**{"X-Launch":"invalid"}), 403)
+                    self.assertEqual(probe(**{"X-Launch":"é"}), 403)
+                    self.assertEqual(probe(**{"Content-Length":"+0"}), 400)
+                    self.assertEqual(probe(**{"Transfer-Encoding":"identity"}), 400)
+                    self.assertEqual(probe(**{"Content-Length":"1048577"}), 413)
+                    self.assertEqual(probe(**{"origin":server.origin}), 403)
                     self.assertIsNone(server.session)
             finally:
                 server.shutdown()

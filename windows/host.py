@@ -229,8 +229,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def local(self):
-        return (self.headers.get("Host") == self.server.host and
-                self.headers.get("Origin", self.server.origin) == self.server.origin)
+        return (self.headers.get_all("Host") == [self.server.host] and
+                self.headers.get_all("Origin", [self.server.origin]) == [self.server.origin])
 
     def do_GET(self):
         if self.server.desktop or not self.local():
@@ -250,14 +250,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         server = self.server
+        launch = self.headers.get_all("X-Launch", [])
         if (server.fallback or not self.local() or self.headers.get("Origin") != server.origin
-                or not secrets.compare_digest(self.headers.get("X-Launch", ""), server.token)
+                or len(launch) != 1 or not launch[0].isascii()
+                or not secrets.compare_digest(launch[0], server.token)
                 or not self.path.startswith("/api/v1/")):
             return self.reply({}, 403)
         cmd = self.path[8:]
+        if ("Transfer-Encoding" in self.headers or
+                any(len(self.headers.get_all(key, [])) > 1
+                    for key in ("Content-Length", "X-Session", "X-File"))):
+            return self.reply({}, 400)
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if self.headers.get("Transfer-Encoding") or not 0 <= length <= (LIMIT if cmd == "put" else 1024**2):
+            size = self.headers.get("Content-Length", "0")
+            if not re.fullmatch("[0-9]+", size):
+                return self.reply({}, 400)
+            length = int(size)
+            if length > (LIMIT if cmd == "put" else 1024**2):
                 return self.reply({}, 413)
             body = self.rfile.read(length)
             if len(body) != length:

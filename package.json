@@ -11,11 +11,14 @@
     "test:viewer": "node --test tests/viewer.cjs"
   },
   "dependencies": {
-    "@capacitor/android": "8.6.0",
-    "@capacitor/core": "8.6.0"
+    "@capacitor/android": "8.7.2",
+    "@capacitor/core": "8.7.2"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.6.0",
+    "@capacitor/cli": "8.7.2",
     "playwright-core": "1.64.1"
+  },
+  "overrides": {
+    "glob": "14.0.9"
   }
 }

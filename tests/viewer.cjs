@@ -309,7 +309,7 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
     await page.locator('#an-grid').getByRole('button', { name: /Links/ }).click();
     assert((await page.locator('#an-detail-description').textContent()).includes('printed words stay'));
     assert((await page.locator('#an-detail-status').textContent()).includes('Removal is OFF'));
-    assert((await page.locator('#an-detail-list').textContent()).includes('https://example.com/report'));
+    assert.equal(await page.locator('#an-detail-list pre').first().textContent(), 'https://example.com/report');
     await page.locator('#an-grid').getByRole('button', { name: /Annotations/ }).click();
     assert((await page.locator('#an-detail-list').textContent()).includes('Reviewer note example'));
     await page.locator('#an-grid').getByRole('button', { name: /Attachments/ }).click();
