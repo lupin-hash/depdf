@@ -1,6 +1,6 @@
 // A hosted runner may launch .lnk files outside the test environment.
 // Start the resolved target directly there and discover the endpoint over HTTP.
-const {execFileSync} = require("node:child_process");
+const {execFileSync,spawnSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright-core");
@@ -10,8 +10,27 @@ module.exports = async function connect(env, start) {
   const profile = path.join(home,"DePDF.Desktop","Profile");
   const portFile = path.join(profile,"EBWebView","DevToolsActivePort");
   fs.rmSync(portFile,{force:true});
+  // Elevated WebView2 ignores WEBVIEW2_* variables. Limit the documented
+  // machine override to this app on disposable GitHub-hosted Windows VMs.
+  const key = "HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
+  const configured=[];
+  try {
+    if(process.env.GITHUB_ACTIONS==="true" && process.env.RUNNER_ENVIRONMENT==="github-hosted"){
+      for(const id of ["DePDF.Test."+path.basename(home),"DePDF.exe"]){
+        if(spawnSync("reg.exe",["query",key,"/v",id]).status!==1)
+          throw Error("Cannot safely configure test-only WebView2 arguments");
+        execFileSync("reg.exe",["add",key,"/v",id,"/t","REG_SZ","/d","--remote-debugging-port=0"]);
+        configured.push(id);
+      }
+    }
+    return await connectToWindow(start(),home,profile,portFile);
+  } finally {
+    for(const id of configured) execFileSync("reg.exe",["delete",key,"/v",id,"/f"]);
+  }
+};
+
+async function connectToWindow(app,home,profile,portFile) {
   let port;
-  const app = start();
   const deadline = Date.now()+90000;
   while (Date.now()<deadline && app.exitCode===null) {
     if (!port && fs.existsSync(portFile)) port = parseInt(fs.readFileSync(portFile,"utf8"));
