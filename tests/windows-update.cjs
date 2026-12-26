@@ -4,7 +4,7 @@ const { once } = require("node:events");
 const fs = require("node:fs"), path = require("node:path"), http = require("node:http");
 const assert = require("node:assert/strict");
 const connect = require("./desktop-cdp.cjs");
-const home = fs.mkdtempSync(path.resolve("build/update test "));
+const home = fs.mkdtempSync(path.resolve(process.env.GITHUB_ACTIONS==="true"?process.env.LOCALAPPDATA:"build","update test "));
 const dir = path.join(home,"Custom Folder","DePDF Desktop");
 const app = path.join(dir,"DePDF.exe");
 const profile = path.join(home,"DePDF.Desktop");

@@ -1,7 +1,6 @@
 // A hosted runner may launch .lnk files outside the test environment.
 // Start the resolved target directly there and discover the endpoint over HTTP.
-const net = require("node:net");
-const {once} = require("node:events");
+const {execFileSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright-core");
@@ -12,16 +11,8 @@ module.exports = async function connect(env, start) {
   const portFile = path.join(profile,"EBWebView","DevToolsActivePort");
   fs.rmSync(portFile,{force:true});
   let port;
-  if (process.env.GITHUB_ACTIONS === "true") {
-    const listener = net.createServer().listen(0,"127.0.0.1");
-    await once(listener,"listening");
-    port = listener.address().port;
-    await new Promise(resolve=>listener.close(resolve));
-    env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS =
-      "--disable-gpu --remote-debugging-address=127.0.0.1 --remote-debugging-port="+port;
-  }
   const app = start();
-  const deadline = Date.now()+120000;
+  const deadline = Date.now()+90000;
   while (Date.now()<deadline && app.exitCode===null) {
     if (!port && fs.existsSync(portFile)) port = parseInt(fs.readFileSync(portFile,"utf8"));
     if (port) {
@@ -34,6 +25,18 @@ module.exports = async function connect(env, start) {
   }
   const errors = path.join(home,"errors.txt");
   if(fs.existsSync(errors)) console.error(fs.readFileSync(errors,"utf8"));
+  if(process.env.GITHUB_ACTIONS==="true" && app.exitCode===null){
+    console.error("Profile entries",fs.existsSync(profile)?fs.readdirSync(profile):[]);
+    console.error(execFileSync("powershell.exe",["-NoProfile","-Command",`
+      Get-Process -Id ${app.pid} | Format-List MainWindowTitle,Responding,SessionId
+      Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ForEach-Object {
+        [pscustomobject]@{ PID=$_.ProcessId; Parent=$_.ParentProcessId;
+          DebugPort=[regex]::Match($_.CommandLine,'--remote-debugging-port=[0-9]+').Value;
+          Type=[regex]::Match($_.CommandLine,'--type=[a-z-]+').Value }
+      } | Format-Table
+      Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name RemoteDebuggingAllowed -ErrorAction SilentlyContinue | Select-Object RemoteDebuggingAllowed
+      exit 0`],{encoding:"utf8"}));
+  }
   throw Error("WebView2 not ready. Exit="+app.exitCode+
     " host="+fs.existsSync(path.join(home,"port"))+" profile="+fs.existsSync(profile));
 };

@@ -2,7 +2,7 @@ const {spawn,execFileSync}=require("node:child_process");
 const fs=require("node:fs"), path=require("node:path"), assert=require("node:assert/strict");
 const connect=require("./desktop-cdp.cjs");
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const home=fs.mkdtempSync(path.resolve("build/desktop test "));
+const home=fs.mkdtempSync(path.resolve(process.env.GITHUB_ACTIONS==="true"?process.env.LOCALAPPDATA:"build","desktop test "));
 const env={...process.env,DEPDF_TEST_HOME:home,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port=0"};
 const setup=path.resolve("dist/DePDF-Setup.exe");
 const dir=path.join(home,"Custom Folder/DePDF Desktop");
