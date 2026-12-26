@@ -5,6 +5,28 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
+test('legacy Android replies accept native messages and preserve JSON as data', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../www/index.html'), 'utf8');
+  const script = html.match(/<script>([^<]*depdf:reply:[^<]*)<\/script>/)[1];
+  const replies = [];
+  let receive;
+  const window = {
+    AndroidBridge: {},
+    Capacitor: { fromNative: value => replies.push(value) },
+    addEventListener: (type, handler) => { if (type === 'message') receive = handler; }
+  };
+  require('node:vm').runInNewContext(script, { window });
+  const value = { data: { name: 'Résumé "📝" </script>' } };
+  const event = { isTrusted: true, source: null, data: 'depdf:reply:' + JSON.stringify(value) };
+  receive({ ...event, source: window });
+  receive({ ...event, isTrusted: false });
+  receive({ ...event, data: 'other' });
+  assert.equal(replies.length, 0);
+  receive(event);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].data.name, value.data.name);
+});
+
 function textPdf({ rich = false, pages = 1 } = {}) {
   const stream = 'BT /F1 24 Tf 60 660 Td (Alpha) Tj 200 0 Td (Bravo) Tj 200 0 Td (Charlie) Tj -400 -200 Td (Delta Echo Foxtrot) Tj ET';
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',

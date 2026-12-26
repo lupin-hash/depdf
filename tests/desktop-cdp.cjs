@@ -33,7 +33,15 @@ async function connectToWindow(app,home,profile,portFile) {
   let port;
   const deadline = Date.now()+90000;
   while (Date.now()<deadline && app.exitCode===null) {
-    if (!port && fs.existsSync(portFile)) port = parseInt(fs.readFileSync(portFile,"utf8"));
+    if (!port) {
+      // WebView2 briefly holds an exclusive lock while publishing its endpoint.
+      try {
+        const line = fs.readFileSync(portFile,"utf8").split(/\r?\n/)[0];
+        if (/^\d{1,5}$/.test(line) && Number(line) <= 65535) port = Number(line);
+      } catch (error) {
+        if (!["ENOENT","EBUSY"].includes(error.code)) throw error;
+      }
+    }
     if (port) {
       const url = "http://127.0.0.1:"+port;
       const info = await fetch(url+"/json/version",{signal:AbortSignal.timeout(2000)})

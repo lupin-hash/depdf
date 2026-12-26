@@ -2,7 +2,6 @@
 import argparse
 import http.server
 import json
-import mimetypes
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -245,8 +244,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == WEB / "index.html" and not self.server.fallback:
             tag = f'<meta name="depdf-launch" content="{self.server.token}">'
             data = data.replace(b"<head>", b"<head>" + tag.encode(), 1)
-        mime = {".js": "text/javascript", ".wasm": "application/wasm"}.get(path.suffix)
-        self.reply(data, mime=mime or mimetypes.guess_type(name)[0] or "application/octet-stream")
+        # Only fixed application values may reach the Content-Type header.
+        mime = {
+            ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
+            ".wasm": "application/wasm", ".json": "application/json",
+            ".webmanifest": "application/manifest+json", ".png": "image/png",
+            ".py": "text/plain", ".zip": "application/zip",
+        }.get(path.suffix, "application/octet-stream")
+        self.reply(data, mime=mime)
 
     def do_POST(self):
         server = self.server

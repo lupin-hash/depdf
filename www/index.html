@@ -7,6 +7,14 @@
 <title>DePDF</title>
 <meta name="description" content="Organize, review and extract what matters from your PDFs, privately on your device.">
 <meta name="theme-color" content="#fbeee9">
+<script>
+// Legacy Android WebView.postWebMessage has no sending Window. Ignore frames and popups.
+if (window.AndroidBridge) window.addEventListener("message", event => {
+  const prefix = "depdf:reply:";
+  if (event.source !== null || !event.isTrusted || typeof event.data !== "string" || !event.data.startsWith(prefix)) return;
+  window.Capacitor.fromNative(JSON.parse(event.data.slice(prefix.length)));
+});
+</script>
 <script>try{var s=JSON.parse(localStorage.getItem("pdfcleaner.settings.v1")||"{}"),t=s.theme;if(!t)t="system";if(s.lite===true||(s.lite===undefined&&((navigator.deviceMemory||8)<=2||(navigator.hardwareConcurrency||8)<=4)))document.documentElement.classList.add("lite");if(t==="system")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t}catch(e){}</script>
 <meta name="color-scheme" content="light dark">
 <meta name="mobile-web-app-capable" content="yes">

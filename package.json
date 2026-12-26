@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "sync:android": "cap sync android",
+    "sync:android": "node tools/android-bridge.cjs && cap sync android",
     "open:android": "cap open android",
     "test:viewer": "node --test tests/viewer.cjs"
   },

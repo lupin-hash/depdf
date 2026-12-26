@@ -211,6 +211,8 @@ The commands below build Android. For the Windows installer, follow the [desktop
    npm run sync:android
    ```
 
+   Use `npm run sync:android` after every dependency install. The script first applies the version-checked fix in `tools/android-bridge.cjs` to the installed Capacitor Android source. This sends legacy plugin replies as origin-restricted WebView messages. Running `cap sync android` directly skips that fix. Review the patch when upgrading Capacitor.
+
    Capacitor sync copies the web assets and configures the Android project. It does not compile an APK.
 
 3. Open the Android project:
