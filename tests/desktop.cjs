@@ -150,15 +150,22 @@ async function run(){
   await page.waitForFunction(()=>!document.querySelector("#btn-clean").disabled);
   await click("btn-clean");
   await page.waitForSelector("#nm-save");
-  // Preload the WM_CLOSE sender so process startup cannot outlast the clean.
-  const closer=spawn("powershell.exe",["-NoProfile","-Command",
-    "$p=Get-Process -Id "+app.pid+"; $null=$p.MainWindowHandle; [Console]::WriteLine('ready'); $null=[Console]::ReadLine(); Start-Sleep -Milliseconds 150; $p.CloseMainWindow()"],{stdio:["pipe","pipe","inherit"]});
-  await require("node:events").once(closer.stdout,"data");
-  const sent=page.waitForRequest(r=>r.url().endsWith("/api/v1/job") && r.method()==="POST");
-  await Promise.all([sent,page.click("#nm-save")]);
-  closer.stdin.end("close\n");
-  await wait(()=>app.exitCode!==null);
-  await browser.close();
+  // Keep the test worker busy until shutdown, even on a fast runner. Only
+  // suspend the verified child of this test's private Python host.
+  const workerControl=action=>execFileSync(process.env.DEPDF_PYTHON||"python",["-c",
+    "import psutil,sys,os; w=psutil.Process(int(sys.argv[1])); h=w.parent(); "+
+    "assert h.pid==int(sys.argv[2]) and h.ppid()==int(sys.argv[3]) and os.path.samefile(w.exe(),sys.argv[4]); "+
+    "w."+action+"()",String(third[1]),String(third[0]),String(app.pid),path.join(dir,"runtime/python.exe")]);
+  await page.waitForLoadState("networkidle");
+  workerControl("suspend");
+  try {
+    const busy=page.waitForResponse(async r=>r.url().endsWith("/api/v1/status") &&
+      r.request().method()==="POST" && r.ok() && (await r.json()).busy);
+    await Promise.all([busy,page.click("#nm-save")]);
+    await close();
+  } finally {
+    if(app.exitCode===null) workerControl("resume");
+  }
   await stopped(third);
   assert.ok(!fs.existsSync(path.join(output,"big_clean.pdf")));
   assert.deepEqual(fs.readdirSync(jobs),[]);
