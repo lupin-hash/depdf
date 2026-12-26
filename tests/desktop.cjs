@@ -55,7 +55,11 @@ async function run(){
   console.log("Installed");
   const jobs=path.join(home,"DePDF/jobs-v1");
   function tree(){
-    const script="import psutil,json; p=psutil.Process("+app.pid+"); h=next(c for c in p.children() if c.name()=='python.exe'); print(json.dumps([h.pid,h.children()[0].pid]))";
+    // Hosted Windows may also attach a console host to a no-window process.
+    const script="import psutil,json,os; p=psutil.Process("+app.pid+"); "+
+      "h=next(c for c in p.children() if c.name().lower()=='python.exe'); "+
+      "w,=[c for c in h.children() if c.name().lower()=='python.exe' and os.path.samefile(c.exe(),h.exe())]; "+
+      "print(json.dumps([h.pid,w.pid]))";
     return [...JSON.parse(execFileSync(process.env.DEPDF_PYTHON||"python",["-c",script])),Number(fs.readFileSync(path.join(home,"port"),"utf8"))];
   }
   async function stopped([host,worker,port]){
