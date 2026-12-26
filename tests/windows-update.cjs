@@ -3,12 +3,11 @@ const { spawn, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs"), path = require("node:path"), http = require("node:http");
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright-core");
+const connect = require("./desktop-cdp.cjs");
 const home = fs.mkdtempSync(path.resolve("build/update test "));
 const dir = path.join(home,"Custom Folder","DePDF Desktop");
 const app = path.join(dir,"DePDF.exe");
 const profile = path.join(home,"DePDF.Desktop");
-const portFile = path.join(profile,"Profile","EBWebView","DevToolsActivePort");
 const staged = path.join(profile,"Update.exe");
 const env = { ...process.env, DEPDF_TEST_HOME:home, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port=0" };
 delete env.DEPDF_UPDATE_KEY;
@@ -37,10 +36,7 @@ function installedVersion(){
   return ps("[Reflection.AssemblyName]::GetAssemblyName('"+app.replaceAll("'","''")+"').Version.ToString()");
 }
 async function launch(){
-  fs.rmSync(portFile,{force:true});
-  proc=spawn(app,[],{env,stdio:"ignore"});
-  await wait(()=>fs.existsSync(portFile)||proc.exitCode!==null);
-  browser=await chromium.connectOverCDP("http://127.0.0.1:"+parseInt(fs.readFileSync(portFile,"utf8")));
+  browser=await connect(env,()=>proc=spawn(app,[],{env,stdio:"ignore"}));
   await wait(()=>browser.contexts()[0]?.pages().length);
   const page=browser.contexts()[0].pages()[0];
   await page.waitForSelector('html[data-engine] #app:not([hidden])',{timeout:240000});

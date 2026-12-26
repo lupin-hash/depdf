@@ -1,6 +1,6 @@
 const {spawn,execFileSync}=require("node:child_process");
 const fs=require("node:fs"), path=require("node:path"), assert=require("node:assert/strict");
-const {chromium}=require("playwright-core");
+const connect=require("./desktop-cdp.cjs");
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const home=fs.mkdtempSync(path.resolve("build/desktop test "));
 const env={...process.env,DEPDF_TEST_HOME:home,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port=0"};
@@ -10,7 +10,6 @@ const exe=path.join(dir,"DePDF.exe");
 const ps=script=>execFileSync("powershell.exe",["-NoProfile","-Command",script],{env,encoding:"utf8"});
 const install=arg=>execFileSync(setup,[arg],{env,timeout:240000});
 let launches=0;
-const portFile=path.join(home,"DePDF.Desktop/Profile/EBWebView/DevToolsActivePort");
 const output=path.join(home,"exports");
 const py=code=>execFileSync(path.resolve("dist/desktop/runtime/python.exe"),["-I","-B","-c",code]);
 async function wait(fn,n=300){
@@ -18,17 +17,22 @@ async function wait(fn,n=300){
   throw Error("Timeout "+fn);
 }
 let app, browser, page;
-async function start(args=[]){
-  fs.rmSync(portFile,{force:true});
+function launch(args){
   if(!args.length){
     const link=path.join(home,launches++?"Programs":"Desktop","DePDF.lnk");
+    if(process.env.GITHUB_ACTIONS==="true"){
+      const target=ps("(New-Object -ComObject WScript.Shell).CreateShortcut('"+link.replaceAll("'","''")+"').TargetPath").trim();
+      assert.equal(target.toLowerCase(),exe.toLowerCase());
+      return spawn(target,[],{env,stdio:"ignore"});
+    }
     const pid=Number(ps("(Start-Process -FilePath '"+link.replaceAll("'","''")+"' -PassThru).Id"));
     assert.ok(pid>0);
-    app={pid,get exitCode(){try{process.kill(pid,0);return null}catch{return 0}}};
-  }else app=spawn(exe,args,{env,stdio:"ignore"});
-  await wait(()=>fs.existsSync(portFile)||app.exitCode!==null,600);
-  const port=parseInt(fs.readFileSync(portFile,"utf8"));
-  browser=await chromium.connectOverCDP("http://127.0.0.1:"+port);
+    return {pid,get exitCode(){try{process.kill(pid,0);return null}catch{return 0}}};
+  }
+  return spawn(exe,args,{env,stdio:"ignore"});
+}
+async function start(args=[]){
+  browser=await connect(env,()=>app=launch(args));
   page=await wait(()=>browser.contexts()[0].pages()[0]);
   page.setDefaultTimeout(30000);
   page.on('pageerror',e=>console.log(e.message));
@@ -68,6 +72,7 @@ async function run(){
     if(password!=="test") await page.waitForFunction(p=>document.querySelector("#mp-err").textContent.includes(p),password?"Wrong":"Enter");
   }
   await page.waitForFunction(()=>document.querySelector("#prev-img").naturalWidth>0);
+  await page.waitForFunction(()=>!document.querySelector("#btn-analyze").disabled);
   console.log("preview passed");
   const click=id=>page.evaluate(id=>document.querySelector("#"+id).click(),id);
   await click("btn-analyze");
