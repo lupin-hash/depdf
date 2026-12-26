@@ -1,4 +1,4 @@
-/* DePDF — UI logic. The PDF work itself runs in worker.js (PyMuPDF via WebAssembly). */
+/* DePDF — UI logic. PDF processing runs in the worker or the local Windows host. */
 "use strict";
 
 (() => {
@@ -185,8 +185,11 @@
   let worker = null, seq = 0;
   const pending = new Map();
 
-  function startWorker() {
-    worker = new Worker("worker.js");
+  async function startWorker() {
+    const local = !NATIVE && window.windowsBackend ? await window.windowsBackend().catch(() => null) : null;
+    worker = local || new Worker("worker.js");
+    document.documentElement.dataset.engine = local ? "windows" : "wasm";
+    if (!NATIVE) el.pillText.textContent = local ? "On-device · Windows" : "On-device · WebAssembly";
     worker.onmessage = (ev) => {
       const m = ev.data;
       if (m.type === "boot") { bootProgress(m.stage, m.pct); return; }
@@ -202,7 +205,8 @@
     return new Promise((resolve, reject) => {
       const id = ++seq;
       pending.set(id, { resolve, reject });
-      worker.postMessage({ id, cmd, ...data }, transfer);
+      try { worker.postMessage({ id, cmd, ...data }, transfer); }
+      catch (err) { pending.delete(id); reject(err); }
     });
   }
 
@@ -224,8 +228,8 @@
   async function boot() {
     el.bootRetry.hidden = true;
     el.boot.classList.remove("boot-failed", "boot-finished");
-    startWorker();
     try {
+      await startWorker();
       await rpc("init");
     } catch (err) { return bootFail(err.message); }
     el.bootStage.textContent = "Ready";
@@ -987,6 +991,7 @@
   };
 
   function pickFolder() {
+    if (window.depdfDesktop) return window.depdfDesktop.pick();
     if (!NATIVE || typeof NATIVE.pickFolder !== "function") return Promise.resolve("Downloads");
     return new Promise((resolve) => {
       window.__onFolderPicked = (json) => { let r = {}; try { r = JSON.parse(json); } catch (e) { /* ignore */ } resolve(r.ok ? r.name || "folder" : null); };
@@ -994,9 +999,12 @@
     });
   }
   async function saveBlob(blob, name, quiet) {
+    if (window.depdfDesktop) return window.depdfDesktop.save(blob, name);
     if (NATIVE && typeof NATIVE.pickFolder === "function") await nativeSend(blob, name, quiet ? "folder_quiet" : "folder");
     else download(blob, name);
   }
+  el.btnUnlock.addEventListener("click", () => openNameDialog("unlock"));
+  el.btnClean.addEventListener("click", () => openNameDialog("clean"));
   function openNameDialog(kind) {
     if (state.busy) return;
     try { if (kind !== "batch") requireInput(); if (kind !== "unlock") getOptions(); } catch (e) { toast(e.message, true); return; }
@@ -1038,16 +1046,15 @@
       const r = await rpc("job", { job });
       $("#busy-cancel").hidden = true;
       writeReport(r.report);
-      const got = await rpc("get", { path: output });
+      const got = await rpc("get", { path: output, discard: unlock });
       const blob = new Blob([got.buffer], { type: "application/pdf" });
-      if (unlock) await rpc("rm", { paths: [output] });
-      else {
+      if (!unlock) {
         state.cleanPath = output; state.cleanName = name;
         el.seg.querySelector('[data-src="clean"]').disabled = false;
         state.page = 0; setSeg("clean"); loadPreview();
       }
       if (!unlock) learnSpeed(state.pages, (Date.now() - t0) / 1000);
-      await saveBlob(blob, name);
+      name = await saveBlob(blob, name) || name;
       setBusy(false, "Done");
       if (!NATIVE) toast("Saved " + name);
       else toast("Saving to " + folder + "…");
@@ -1285,6 +1292,7 @@
   function openModal(id) {
     const m = $("#" + id);
     if (id === "modal-opts") { $("#mo-title").textContent = nav.view === "batch" ? "Batch Options" : "Cleaning Options" }
+    if (id === "modal-opts" && window.depdfDesktop) $("#desktop-unlock").hidden = nav.view === "batch";
     if (id === "modal-hf") $("#hf-hide").hidden = nav.view === "batch";
     if (id === "modal-areas") $("#ar-draw").hidden = nav.view === "batch";
     m.hidden = false; m._t = Date.now(); document.body.classList.add("modal-open");
@@ -1601,6 +1609,13 @@
   viaMenu("o-hf", () => { if (nav.view === "batch" || state.hf) openModal("modal-hf"); else setTool("hf"); });
   el.draw.addEventListener("click", () => { if (fresh()) return; closeModal(optsModal); if (nav.view === "batch" || state.drawing || el.regions.value.trim()) openModal("modal-areas"); else setTool("draw"); });
   $("#o-analyze").addEventListener("click", () => { if (fresh()) return; closeModal(optsModal); if (nav.view === "batch") analyzeBatch(); else el.btnAnalyze.click(); });
+  if (window.depdfDesktop) {
+    const unlock = btn("Unlock", "i-unlock", "ghost", () => {
+      if (!fresh()) { closeModal(optsModal); el.btnUnlock.click(); }
+    });
+    $("#o-actions").prepend(unlock);
+    unlock.id = "desktop-unlock";
+  }
   viaMenu("o-text", () => openModal("modal-text"));
   viaMenu("o-wm", () => openModal("modal-wm"));
   viaMenu("o-other", () => openModal("modal-other"));
@@ -1634,9 +1649,10 @@
 
   async function restartEngine() {
     const err = new Error("Cancelled"); err.cancelled = true;
-    try { worker.terminate(); } catch (e) { /* ignore */ }
+    const stopped = worker.terminate();
     pending.forEach((p) => p.reject(err)); pending.clear();
-    startWorker(); state.engineGen++;
+    try { await stopped; } catch { /* host offline */ }
+    await startWorker(); state.engineGen++;
     try { await rpc("init"); } catch (e) { /* shown on next use */ }
   }
   function cancelJob() {
@@ -2020,11 +2036,11 @@
    * ------------------------------------------------------------------ */
   const batch = { items: [], seq: 0 };
   const SINGLE_FIELDS = ["file", "inPath", "cleanPath", "cleanName", "locked", "unlocked", "ucKey", "pw", "pages", "page", "previewSrc"];
-  const OPT_KEYS = ["top", "bottom", "regions", "header", "footer", "watermark", "imgWm", "xrefs", "meta", "annots", "links", "extras", "hidden"];
+  const OPT_KEYS = ["top", "bottom", "regions", "header", "footer", "watermark", "customText", "imgWm", "xrefs", "meta", "annots", "links", "extras", "hidden"];
   function snapOptions() { const s = readSettings(); return Object.fromEntries(OPT_KEYS.map((k) => [k, s[k]])); }
   function applyOptions(o) {
     el.top.value = o.top; el.bottom.value = o.bottom; el.regions.value = o.regions; el.header.value = o.header; el.footer.value = o.footer;
-    el.watermark.value = o.watermark; el.imgWm.checked = !!o.imgWm; el.xrefs.value = o.xrefs;
+    el.watermark.value = o.watermark; el.customText.value = o.customText || ""; resizeCustomTextField(); el.imgWm.checked = !!o.imgWm; el.xrefs.value = o.xrefs;
     el.meta.checked = true; el.annots.checked = !!o.annots; el.links.checked = !!o.links; el.extras.checked = true; el.hidden.checked = !!o.hidden;
     syncRange(el.top, el.topRange); syncRange(el.bottom, el.bottomRange); renderOverlay(); renderXrefChips();
   }
@@ -2060,7 +2076,6 @@
     item.pages = r.pages;
   }
   async function unlockItem(item, pw) {
-    await rpc("preview", { path: item.orig, password: pw, page: 0, zoom: 0.2 });
     const out = "/in/batch/" + item.id + "_u_" + safeName(item.name);
     await rpc("job", { job: { kind: "unlock", input: item.orig, output: out, password: pw } });
     const got = await rpc("get", { path: out });
@@ -2300,11 +2315,17 @@
     const snap = snapOptions(), targets = batch.items.filter((it) => !isLocked(it));
     if (!targets.length) { toast("No unlocked PDFs to clean.", true); return; }
     state.itemMode = true; state.globalSnap = snap;
-    try { targets.forEach((it) => { applyOptions(it.opts || snap); getOptions(); }); }
+    const used = new Set(), jobs = [];
+    try {
+      for (const it of targets) {
+        applyOptions(it.opts || snap);
+        jobs.push({ opts: getOptions(), outName: uniqueName(used, nameFor(it.name, suffix, remove)) });
+      }
+    }
     catch (e) { state.itemMode = false; state.globalSnap = null; applyOptions(snap); toast(e.message, true); return; }
     setBusy(true, "Cleaning…", "Batch cleaning", batchNote(targets.map((t) => t.file)));
     startEta(0);
-    const used = new Set(); let ok = 0, cancelled = false; const fails = [];
+    let ok = 0, cancelled = false; const fails = [];
     for (let k = 0; k < targets.length; k++) {
       const it = targets[k];
       state.batch = { i: k + 1, n: targets.length };
@@ -2312,13 +2333,10 @@
       setStatus(it.name);
       try {
         await ensureItem(it);
-        applyOptions(it.opts || snap);
-        const opts = getOptions();
-        const outName = uniqueName(used, nameFor(it.name, suffix, remove));
+        const {opts, outName} = jobs[k];
         const outP = "/out/batch/" + it.id + "/" + outName;
         await rpc("job", { job: { kind: "clean", input: it.work, output: outP, password: "", options: opts } });
-        const got = await rpc("get", { path: outP });
-        await rpc("rm", { paths: [outP] });
+        const got = await rpc("get", { path: outP, discard: true });
         await saveBlob(new Blob([got.buffer], { type: "application/pdf" }), outName, true);
         it.status = "done"; it.error = ""; ok++;
       } catch (err) {

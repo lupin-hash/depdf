@@ -1,93 +1,140 @@
 @echo off
-title DePDF - Fixed Launcher
+setlocal
+title DePDF - Windows
 set "DEPDF_SELF=%~f0"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:DEPDF_SELF); Invoke-Expression $s.Substring($s.IndexOf('#'+'PSBEGIN',[StringComparison]::Ordinal)+8)"
-echo.
-echo DePDF has stopped. You can close this window.
-pause >nul
+set "DEPDF_MODE="
+if /I "%~1"=="--choose-folder" set "DEPDF_MODE=choose"
+if /I "%~1"=="--local" set "DEPDF_MODE=local"
+if /I "%~1"=="--fallback" set "DEPDF_MODE=fallback"
+if /I "%~1"=="--check" set "DEPDF_MODE=check"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -STA -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:DEPDF_SELF); $s=$s.Split([string[]]@('#'+'BUNDLE'),2,[StringSplitOptions]::None)[0]; Invoke-Expression $s.Substring($s.IndexOf('#'+'PSBEGIN',[StringComparison]::Ordinal)+8)"
+if errorlevel 1 (
+  if /I not "%~1"=="--check" pause
+  exit /b 1
+)
 exit /b
 #PSBEGIN
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$embeddedHash = ''
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# Small web server used when Python 3 is installed (multi-threaded, same idea as "python -m http.server").
-$pySrc = @'
-import functools, http.server, sys
-
-www, port = sys.argv[1], int(sys.argv[2])
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    extensions_map = {
-        **http.server.SimpleHTTPRequestHandler.extensions_map,
-        ".wasm": "application/wasm",
-        ".js": "text/javascript",
-        ".mjs": "text/javascript",
-        ".webmanifest": "application/manifest+json",
-        ".whl": "application/octet-stream",
-        ".py": "text/plain",
-    }
-    def log_message(self, *args):
-        pass
-
-server = http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, directory=www))
-try:
-    server.serve_forever()
-except KeyboardInterrupt:
-    pass
-'@
-
-function Find-Python {
-    foreach ($c in @(@('py', '-3'), @('python'), @('python3'))) {
-        $cmd = Get-Command $c[0] -ErrorAction SilentlyContinue
-        if (-not $cmd) { continue }
-        $extra = @()
-        if ($c.Count -gt 1) { $extra = @($c[1..($c.Count - 1)]) }
-        try {
-            $out = & $cmd.Source @extra -c 'import sys; print(int(sys.version_info >= (3, 7)))' 2>$null
-            if ($LASTEXITCODE -eq 0 -and ("$out".Trim() -eq '1')) {
-                return , (@($cmd.Source) + $extra)
-            }
-        } catch { }
-    }
-    return $null
+function Get-ArchiveHash($file) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($file)
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+    finally { $stream.Dispose(); $sha.Dispose() }
 }
 
-# No Python on this computer: fetch the official small "embeddable" Python from python.org (one time, about 10 MB).
-function Get-PrivatePython([string]$root) {
+function Get-VerifiedArchive($url, $hash, $cache) {
+    if ($hash -notmatch '^[a-f0-9]{64}$') { throw 'Invalid download digest.' }
+    $zip = Join-Path $cache "$hash.zip"
+    if ((Test-Path -LiteralPath $zip) -and (Get-ArchiveHash $zip) -eq $hash) { return $zip }
+    Write-Host ('Downloading ' + ($url.Split('/')[-1]) + ' ...') -ForegroundColor Cyan
+    $temp = Join-Path $cache ([guid]::NewGuid().ToString('N') + '.part')
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $temp -UseBasicParsing -TimeoutSec 180
+        if ((Get-ArchiveHash $temp) -ne $hash) { throw 'Download checksum mismatch.' }
+        Move-Item -LiteralPath $temp -Destination $zip -Force
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    }
+    return $zip
+}
+
+# Verify the extracted tree, including the DLLs, before executing cached code.
+function Get-TreeHash($dir) {
+    $names = [string[]]@(Get-ChildItem -LiteralPath $dir -File -Recurse -Force | ForEach-Object {
+        $_.FullName.Substring($dir.Length + 1).Replace('\','/')
+    })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $entries = foreach ($name in $names) {
+        $file = Join-Path $dir $name
+        $name + ':' + (Get-ArchiveHash $file)
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($entries -join '|')))).Replace('-','')
+    } finally { $sha.Dispose() }
+}
+
+function Expand-VerifiedTree($root, $name, $archives) {
+    $target = Join-Path $root $name
+    $receipt = "$target.sha256"
+    if ((Test-Path -LiteralPath $receipt) -and (Test-Path -LiteralPath $target)) {
+        if ((Get-TreeHash $target) -eq [IO.File]::ReadAllText($receipt)) { return $target }
+    }
+    $stage = Join-Path $root ('.stage-' + [guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        foreach ($archive in $archives) {
+            [IO.Compression.ZipFile]::ExtractToDirectory($archive, $stage)
+        }
+        $digest = Get-TreeHash $stage
+        if (Test-Path -LiteralPath $target) {
+            [IO.Directory]::Move($target, ($target + '.damaged-' + [guid]::NewGuid().ToString('N')))
+        }
+        [IO.Directory]::Move($stage, $target)
+        [IO.File]::WriteAllText($receipt, $digest)
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
+    return $target
+}
+
+function Install-PrivateRuntime($root) {
     $arch = $env:PROCESSOR_ARCHITEW6432
     if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
     switch ($arch) {
-        'AMD64' { $name = 'amd64' }
-        'ARM64' { $name = 'arm64' }
-        default { $name = 'win32' }
-    }
-    $dir = Join-Path $root ('python-' + $name)
-    $exe = Join-Path $dir 'python.exe'
-    if (-not (Test-Path -LiteralPath $exe)) {
-        Write-Host ''
-        Write-Host 'Python was not found on this computer. Fetching a small private copy from python.org (about 10 MB, one time)...' -ForegroundColor Cyan
-        $zip = Join-Path ([IO.Path]::GetTempPath()) ('depdf-py-' + [Guid]::NewGuid().ToString('N') + '.zip')
-        try {
-            Invoke-WebRequest -Uri ('https://www.python.org/ftp/python/3.12.10/python-3.12.10-embeddable-' + $name + '.zip') -OutFile $zip -UseBasicParsing
-            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-            Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
-            # Only trust it if Windows confirms python.exe is validly signed by the Python Software Foundation.
-            $sig = Get-AuthenticodeSignature -LiteralPath $exe
-            $signer = ''
-            if ($sig.SignerCertificate) { $signer = $sig.SignerCertificate.Subject }
-            if ($sig.Status -ne 'Valid' -or $signer -notmatch 'Python Software Foundation') {
-                Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-                throw ('The downloaded Python is not validly signed by the Python Software Foundation (signature: ' + $sig.Status + '), so it was not used.')
-            }
-        } finally {
-            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        'AMD64' {
+            $tag = 'amd64'; $vc = 'x64'
+            $pythonHash = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
+            $wheel = '4a/61/d563bbccba262f9dd6d2d35ccb72593648184d886188efb12d9ce8f34dd6/pymupdf-1.28.2-cp310-abi3-win_amd64.whl'
+            $wheelHash = 'ebd244918798502d7b4504c90410d1711a4d7675a32584ca30f1bab419ecbffe'
         }
+        'ARM64' {
+            $tag = 'arm64'; $vc = 'arm64'
+            $pythonHash = '3065efc3d382d1cda66757ac71ade11904fa6e350f5a97eb74811acd71ba5532'
+            $wheel = 'e2/93/08f404a1f0155fe24137cf2d3aabd3e2b4b08c62053ed89c60f2611be3e9/pymupdf-1.28.2-cp310-abi3-win_arm64.whl'
+            $wheelHash = 'ffe91a24edc75c80da2a4b62f50fc0f54632d34fc8fe4cbc48e5c7ff07cf8fb4'
+        }
+        'x86' {
+            $tag = 'win32'; $vc = 'x86'
+            $pythonHash = '084b9eb24cb848605c895d05b738fbc2572efc8b4c18c415a824065864a2b853'
+            $wheel = '52/60/1fb6e64676f7500ebe89054b9e5bbbe14d3101c92d5f1a40ac9a35227673/pymupdf-1.28.2-cp310-abi3-win32.whl'
+            $wheelHash = '530ef543a3885b3b81cb72a854e7c5a625a9233201221132bb6c31698c6a2bdb'
+        }
+        default { throw 'Unsupported processor architecture.' }
     }
-    $out = & $exe -c 'import http.server; print(1)' 2>$null
-    if ($LASTEXITCODE -ne 0 -or ("$out".Trim() -ne '1')) { throw 'The downloaded Python did not start.' }
-    return , @($exe)
+    $python = Get-VerifiedArchive "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-$tag.zip" $pythonHash $root
+    $package = Get-VerifiedArchive "https://files.pythonhosted.org/packages/$wheel" $wheelHash $root
+    $dir = Expand-VerifiedTree $root "python-3.12.10-pymupdf-1.28.2-$tag" @($python, $package)
+    $exe = Join-Path $dir 'python.exe'
+    $probe = "import pymupdf as p; assert p.VersionBind == '1.28.2'; d=p.open(); d.new_page(); assert d.tobytes()"
+    & $exe -I -B -c $probe
+    if ($LASTEXITCODE -ne 0) {
+        & $exe -I -B -c "import ctypes; ctypes.WinDLL('msvcp140.dll')"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Installing Microsoft Visual C++ Runtime. Windows may ask for approval.' -ForegroundColor Cyan
+            $setup = Join-Path $root ('vc-' + [guid]::NewGuid().ToString('N') + '.exe')
+            try {
+                Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.$vc.exe" -OutFile $setup -UseBasicParsing -TimeoutSec 180
+                $sig = Get-AuthenticodeSignature -LiteralPath $setup
+                if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
+                    throw 'Microsoft installer signature verification failed.'
+                }
+                $installer = Start-Process -FilePath $setup -ArgumentList '/install /passive /norestart' -Wait -PassThru
+                if ($installer.ExitCode -notin 0,3010,1638) { throw 'Microsoft runtime setup failed.' }
+            } finally {
+                if (Test-Path -LiteralPath $setup) { Remove-Item -LiteralPath $setup -Force }
+            }
+        }
+        & $exe -I -B -c $probe
+        if ($LASTEXITCODE -ne 0) { throw 'The native PDF engine failed its startup check.' }
+    }
+    return $exe
 }
-
 function Test-PortFree([int]$p) {
     $t = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $p)
     try { $t.Start(); $t.Stop(); return $true } catch { return $false }
@@ -108,326 +155,306 @@ function Open-App([string]$url) {
     if ($appExe) { Start-Process -FilePath $appExe -ArgumentList "--app=$url" } else { Start-Process $url }
 }
 
-# Ask GitHub for the exact current commit on main.
-# The BAT launcher updates the Windows web app from main, not from the latest APK release tag.
-# Cache-control headers prevent an intermediary from returning an old commits-list response.
-function Get-LatestVersion([string]$apiUrl) {
-    try {
-        $r = Invoke-RestMethod -Uri $apiUrl -Method Get -TimeoutSec 20 -ErrorAction Stop -Headers @{
-            'Accept' = 'application/vnd.github+json'
-            'User-Agent' = 'DePDF-Launcher'
-            'X-GitHub-Api-Version' = '2022-11-28'
-            'Cache-Control' = 'no-cache, no-store'
-            'Pragma' = 'no-cache'
-        }
-
-        $v = ([string]$r.sha).Trim().ToLowerInvariant()
-        if ($v -match '^[0-9a-f]{40}$') { return $v }
-    } catch { }
-    return ''
+function Test-AppFiles($base) {
+    foreach ($name in 'windows\host.py','www\index.html','www\app.js','www\worker.js','www\windows-backend.js','www\engine\pdf_engine.py','www\vendor\pymupdf.whl','www\vendor\pyodide\pyodide.asm.wasm') {
+        if (-not (Test-Path -LiteralPath (Join-Path $base $name) -PathType Leaf)) { return $false }
+    }
+    return $true
 }
 
-# Download and validate the app before replacing the current copy.
-# The previous www folder is kept as a rollback copy until the new folder is in place.
-function Install-App([string]$zipUrl, [string]$root, [string]$www) {
-    $id = [Guid]::NewGuid().ToString('N')
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('depdf-' + $id)
-    $stageWww = Join-Path $root ('.depdf-www-stage-' + $id)
-    $backupWww = Join-Path $root ('.depdf-www-backup-' + $id)
-    $backupMade = $false
-
-    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
-    New-Item -ItemType Directory -Path $root -Force | Out-Null
-
+# A checkout may use either LF or CRLF. Never execute an arbitrary sibling Python file.
+function Test-Checkout($base) {
+    if (-not (Test-AppFiles $base)) { return $false }
+    $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        $zip = Join-Path $tmp 'depdf.zip'
-        $extractRoot = Join-Path $tmp 'x'
-
-        Invoke-WebRequest -Uri $zipUrl -OutFile $zip -UseBasicParsing -TimeoutSec 120
-        Write-Host 'Unpacking...' -ForegroundColor Cyan
-        Expand-Archive -LiteralPath $zip -DestinationPath $extractRoot -Force
-
-        $src = Get-ChildItem -LiteralPath $extractRoot -Directory | Select-Object -First 1
-        if (-not $src) { throw 'The downloaded archive is empty or has an unexpected structure.' }
-
-        $newWww = Join-Path $src.FullName 'www'
-        if (-not (Test-Path -LiteralPath (Join-Path $newWww 'index.html') -PathType Leaf)) {
-            throw 'The download did not contain the app (www\index.html is missing).'
+        $digests = foreach ($name in 'windows/host.py','www/engine/pdf_engine.py','www/index.html','www/app.js','www/windows-backend.js','www/worker.js') {
+            $text = [IO.File]::ReadAllText((Join-Path $base $name)).Replace("`r`n","`n")
+            [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','')
         }
+        $actual = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($digests -join '')))).Replace('-','')
+        return $actual -eq 'FA0BA0A60A5FDA8AD9110A122AC76FA06ABF7BA8D679B076E518A78DCAB49AD0'
+    } finally { $sha.Dispose() }
+}
 
-        # Stage the new app on the same drive as the installation so the final rename is quick.
-        if (Test-Path -LiteralPath $stageWww) {
-            Remove-Item -LiteralPath $stageWww -Recurse -Force
-        }
-        New-Item -ItemType Directory -Path $stageWww -Force | Out-Null
-        foreach ($item in (Get-ChildItem -LiteralPath $newWww -Force)) {
-            Copy-Item -LiteralPath $item.FullName -Destination $stageWww -Recurse -Force
-        }
-        if (-not (Test-Path -LiteralPath (Join-Path $stageWww 'index.html') -PathType Leaf)) {
-            throw 'The staged download is incomplete (www\index.html is missing).'
-        }
+function Get-EmbeddedBundle($root) {
+    $zip = Join-Path $root "$embeddedHash.zip"
+    if (-not (Test-Path -LiteralPath $zip) -or (Get-ArchiveHash $zip) -ne $embeddedHash) {
+        $source = [IO.File]::ReadAllText($env:DEPDF_SELF)
+        $encoded = $source.Substring($source.IndexOf('#'+'BUNDLE',[StringComparison]::Ordinal) + 7)
+        [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String($encoded.Trim()))
+        if ((Get-ArchiveHash $zip) -ne $embeddedHash) { throw 'Bundled application checksum mismatch.' }
+    }
+    return Expand-VerifiedTree $root "app-$embeddedHash" @($zip)
+}
 
-        # Move the existing installation out of the way; do not delete it before the new copy is ready.
-        if (Test-Path -LiteralPath $www) {
-            Move-Item -LiteralPath $www -Destination $backupWww -ErrorAction Stop
-            $backupMade = $true
+function Get-CachedBundle($root) {
+    foreach ($name in 'current.txt', 'current.txt.bak') {
+        $pointer = Join-Path $root $name
+        if (-not (Test-Path -LiteralPath $pointer)) { continue }
+        $hash = [IO.File]::ReadAllText($pointer).Trim()
+        if ($hash -notmatch '^[a-f0-9]{64}$') { continue }
+        $zip = Join-Path $root "$hash.zip"
+        if ((Test-Path -LiteralPath $zip) -and (Get-ArchiveHash $zip) -eq $hash) {
+            return Expand-VerifiedTree $root "app-$hash" @($zip)
         }
+    }
+    if ($embeddedHash) { return Get-EmbeddedBundle $root }
+    return $null
+}
 
+function Get-WindowsBundle($root) {
+    # Only the release workflow publishes this pair. Keep the old bundle until the
+    # new download, its checksum, and the matching native host have passed checks.
+    $release = 'https://github.com/lupin-hash/depdf/releases/download/windows-v1.0'
+    $pointer = Join-Path $root 'current.txt'
+    $previous = ''
+    if (Test-Path -LiteralPath $pointer) {
+        $previous = [IO.File]::ReadAllText($pointer).Trim()
+    }
+    if ($embeddedHash -and -not $previous) { return Get-EmbeddedBundle $root }
+    try {
+        $info = Invoke-RestMethod -Uri "$release/DePDF-Windows.json" -UseBasicParsing -TimeoutSec 8 -Headers @{'Cache-Control'='no-cache'}
+        if ($info -is [string]) { $info = ConvertFrom-Json -InputObject $info }
+        if ($info.api -ne 1 -or $info.pymupdf -ne '1.28.2' -or $info.sha256 -notmatch '^[a-f0-9]{64}$') {
+            throw 'This release requires a newer BAT.'
+        }
+        $hash = [string]$info.sha256
+        $zip = Get-VerifiedArchive "$release/DePDF-Windows.zip" $hash $root
+        $path = Expand-VerifiedTree $root "app-$hash" @($zip)
+        if (-not (Test-AppFiles $path)) { throw 'Incomplete Windows bundle.' }
+        return $path
+    } catch {
+        Write-Host ('Update unavailable: ' + $_.Exception.Message) -ForegroundColor Yellow
+    }
+    return Get-CachedBundle $root
+}
+
+function Save-BundleVersion($root, $path) {
+    $name = Split-Path -Leaf $path
+    if ($name -notmatch '^app-([a-f0-9]{64})$') { return }
+    $hash = $Matches[1]
+    $pointer = Join-Path $root 'current.txt'
+    if ((Test-Path -LiteralPath $pointer) -and [IO.File]::ReadAllText($pointer) -eq $hash) { return }
+    $next = Join-Path $root ([guid]::NewGuid().ToString('N') + '.tmp')
+    [IO.File]::WriteAllText($next, $hash)
+    if (Test-Path -LiteralPath $pointer) { [IO.File]::Replace($next, $pointer, "$pointer.bak") }
+    else { [IO.File]::Move($next, $pointer) }
+}
+
+# Give a checkout installation the same offline bundle as the portable BAT.
+function Save-CheckoutBundle($cache, $app) {
+    Add-Type -AssemblyName System.IO.Compression
+    $temp = Join-Path $cache ([guid]::NewGuid().ToString('N') + '.zip')
+    try {
+        $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
         try {
-            Move-Item -LiteralPath $stageWww -Destination $www -ErrorAction Stop
-            if (-not (Test-Path -LiteralPath (Join-Path $www 'index.html') -PathType Leaf)) {
-                throw 'The new installation could not be verified after replacement.'
+            $files = @(Get-Item -LiteralPath (Join-Path $app 'windows\host.py'))
+            $files += Get-ChildItem -LiteralPath (Join-Path $app 'www') -File -Recurse |
+                Where-Object { $_.Extension -in '.py','.css','.js','.html','.webmanifest','.png','.whl','.json','.wasm','.zip' }
+            foreach ($file in $files) {
+                $name = $file.FullName.Substring($app.Length + 1).Replace('\','/')
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $name) | Out-Null
             }
-        } catch {
-            # Remove an incomplete new folder, then restore the previous working installation.
-            if (Test-Path -LiteralPath $www) {
-                Remove-Item -LiteralPath $www -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            if ($backupMade -and (Test-Path -LiteralPath $backupWww)) {
-                Move-Item -LiteralPath $backupWww -Destination $www -ErrorAction Stop
-                $backupMade = $false
-            }
-            throw
-        }
-
-        # The update is now verified. Backup cleanup is deliberately non-fatal.
-        if ($backupMade -and (Test-Path -LiteralPath $backupWww)) {
-            Remove-Item -LiteralPath $backupWww -Recurse -Force -ErrorAction SilentlyContinue
-            $backupMade = $false
-        }
+        } finally { $archive.Dispose() }
+        $hash = Get-ArchiveHash $temp
+        $zip = Join-Path $cache "$hash.zip"
+        if (-not [IO.File]::Exists($zip)) { [IO.File]::Move($temp, $zip) }
+        Save-BundleVersion $cache (Join-Path $cache "app-$hash")
     } finally {
-        if (Test-Path -LiteralPath $stageWww) {
-            Remove-Item -LiteralPath $stageWww -Recurse -Force -ErrorAction SilentlyContinue
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
+function Install-DesktopShortcut($cache, $app, $standalone, $desktop) {
+    if ($env:DEPDF_MODE -in 'local','check','fallback') { return }
+    try {
+        $launcher = Join-Path $cache 'DePDF-Windows.bat'
+        if ($env:DEPDF_SELF -ne $launcher) {
+            $changed = -not [IO.File]::Exists($launcher) -or (Get-ArchiveHash $launcher) -ne (Get-ArchiveHash $env:DEPDF_SELF)
+            if (-not $standalone -and ($changed -or -not [IO.File]::Exists((Join-Path $cache 'current.txt')))) {
+                Save-CheckoutBundle $cache $app
+            }
+            if ($changed) {
+                $temp = Join-Path $cache ([guid]::NewGuid().ToString('N') + '.tmp')
+                [IO.File]::Copy($env:DEPDF_SELF, $temp)
+                if ([IO.File]::Exists($launcher)) { [IO.File]::Replace($temp, $launcher, "$launcher.bak") }
+                else { [IO.File]::Move($temp, $launcher) }
+            }
         }
-        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        $shell = New-Object -ComObject WScript.Shell
+        $description = 'Open DePDF - local PDF processing'
+        foreach ($name in 'DePDF.lnk','DePDF (Windows).lnk') {
+            $path = Join-Path $desktop $name
+            $link = $shell.CreateShortcut($path)
+            if (-not [IO.File]::Exists($path) -or $link.Description -eq $description) { break }
+            $link = $null
+        }
+        if (-not $link) { throw 'Both shortcut names are already in use.' }
+        $link.TargetPath = $launcher
+        $link.WorkingDirectory = $cache
+        $link.Description = $description
+        $link.Arguments = ''
+        $icon = Join-Path $cache 'DePDF.ico'
+        $png = Join-Path $app 'www\icons\icon-192.png'
+        if ([IO.File]::Exists($png)) {
+            # ICO directory with one 192x192 PNG entry at byte 22.
+            $bytes = [IO.File]::ReadAllBytes($png)
+            [byte[]]$header = 0,0,1,0,1,0,192,192,0,0,1,0,32,0
+            if (-not [IO.File]::Exists($icon)) {
+                [IO.File]::WriteAllBytes($icon, ($header + [BitConverter]::GetBytes($bytes.Length) + @(22,0,0,0) + $bytes))
+            }
+            $link.IconLocation = "$icon,0"
+        }
+        $link.Save()
+        Write-Host "Desktop shortcut: $path" -ForegroundColor Green
+    } catch {
+        Write-Host ("Could not create the desktop shortcut: " + $_.Exception.Message) -ForegroundColor Yellow
     }
 }
 
-# Remember which folder DePDF lives in. This small pointer file stays in a fixed place so the folder itself can be anywhere.
-$cfgDir  = Join-Path $env:APPDATA 'DePDF'
-$cfgFile = Join-Path $cfgDir 'location.txt'
-
-function Save-InstallRoot([string]$path) {
-    New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
-    [IO.File]::WriteAllText($cfgFile, $path)
+function Initialize-InstallRoot([string]$folder) {
+    if ($folder -notmatch '^[A-Za-z]:[\\/]') { throw 'Choose a folder on a local drive.' }
+    $full = [IO.Path]::GetFullPath($folder)
+    $target = Join-Path $full 'windows-v1'
+    [IO.Directory]::CreateDirectory($target) | Out-Null
+    $probe = Join-Path $target ([guid]::NewGuid().ToString('N') + '.tmp')
+    [IO.File]::Create($probe).Dispose()
+    [IO.File]::Delete($probe)
+    return $full
 }
 
-# Make sure the folder exists (creates it, and any missing parent folders, when needed).
-function Initialize-Folder([string]$path) {
-    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-        New-Item -ItemType Directory -Path $path -Force | Out-Null
-    }
+function Select-InstallFolder([string]$initial) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    try {
+        $dialog.Description = 'Choose or create a folder for DePDF. Files and updates will go in a windows-v1 subfolder.'
+        $dialog.ShowNewFolderButton = $true
+        if ([IO.Directory]::Exists($initial)) { $dialog.SelectedPath = $initial }
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            return $dialog.SelectedPath
+        }
+    } finally { $dialog.Dispose() }
 }
 
-# First run: let the user choose the folder. Later runs: reuse the saved choice.
-# If location.txt is deleted, always show the folder prompt, even when a legacy installation exists.
 function Get-InstallRoot {
-    $legacy = Join-Path $env:LOCALAPPDATA 'DePDF'
-    $saved = ''
-
-    if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
-        try { $saved = ([IO.File]::ReadAllText($cfgFile)).Trim() } catch { $saved = '' }
-    }
-
-    if ($saved) {
+    $default = Join-Path $env:LOCALAPPDATA 'DePDF'
+    $cfg = Join-Path $env:APPDATA 'DePDF\location.txt'
+    if ($env:DEPDF_MODE -ne 'choose' -and (Test-Path -LiteralPath $cfg)) {
         try {
-            if ($saved -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
-                throw 'The saved location is not a full Windows path.'
-            }
-            $savedFull = [IO.Path]::GetFullPath($saved)
-            Initialize-Folder $savedFull
-            return $savedFull
+            $saved = [IO.File]::ReadAllText($cfg).Trim()
+            return Initialize-InstallRoot $saved
         } catch {
-            Write-Host ('The saved folder "' + $saved + '" is not available (' + $_.Exception.Message + '). Please choose a folder again.') -ForegroundColor Yellow
+            if ($env:DEPDF_MODE -eq 'check') { throw }
+            Write-Host "Saved location unavailable: $($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
-
-    $legacyExists = Test-Path -LiteralPath (Join-Path $legacy 'www\index.html') -PathType Leaf
-
-    Write-Host ''
-    if ($legacyExists) {
-        Write-Host 'An existing DePDF installation was found.' -ForegroundColor Yellow
-        Write-Host ('  Existing folder: ' + $legacy)
-        Write-Host '  Press Enter to keep this folder, or type a different full path.'
-    } else {
-        Write-Host 'First-time setup' -ForegroundColor Cyan
-        Write-Host 'Choose the folder where DePDF will be stored.'
-        Write-Host '  Example: D:\DePDF'
-        Write-Host '  If the folder does not exist yet, it will be created for you.'
-        Write-Host ('  Press Enter to use the default: ' + $legacy)
+    # Diagnostics and CI should never wait for input or select a location for the user.
+    if ($env:DEPDF_MODE -eq 'check') { return Initialize-InstallRoot $default }
+    $initial = $default
+    if ([IO.File]::Exists($cfg)) {
+        try { $initial = [IO.File]::ReadAllText($cfg).Trim() } catch { $initial = $default }
     }
-
     while ($true) {
-        $in = Read-Host 'Folder'
-        $in = "$in".Trim().Trim('"').Trim()
-        if (-not $in) { $in = $legacy }
+        $choice = Select-InstallFolder $initial
+        if (-not $choice) { return $null }
         try {
-            if ($in -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
-                throw 'Please type a full path that starts with a drive letter, for example D:\DePDF'
-            }
-            $full = [IO.Path]::GetFullPath($in)
-            if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
-            Initialize-Folder $full
-            Save-InstallRoot $full
-            Write-Host ('Folder ready: ' + $full) -ForegroundColor Green
-            return $full
+            $selected = Initialize-InstallRoot $choice
+            break
         } catch {
-            Write-Host ('Could not use that folder: ' + $_.Exception.Message) -ForegroundColor Red
-            Write-Host 'Please try again.'
+            [System.Windows.Forms.MessageBox]::Show(
+                "Cannot install in this folder. $($_.Exception.Message)",
+                'DePDF setup', 'OK', 'Warning') | Out-Null
         }
     }
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cfg)) | Out-Null
+    $temp = "$cfg.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($temp, $selected)
+    if ([IO.File]::Exists($cfg)) { [IO.File]::Replace($temp, $cfg, "$cfg.bak") }
+    else { [IO.File]::Move($temp, $cfg) }
+    return $selected
 }
 
 try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-    $repo   = 'lupin-hash/depdf'
-    $apiUrl = 'https://api.github.com/repos/' + $repo + '/commits/main'
-    $root   = Get-InstallRoot
-    $www    = Join-Path $root 'www'
-    $verFile = Join-Path $root 'version.txt'
-
-    # Always show where DePDF is stored.
-    Write-Host ''
-    Write-Host ('DePDF is stored in: ' + $root) -ForegroundColor Green
-    Write-Host ('(To choose a different folder, delete ' + $cfgFile + ' and start DePDF again.)') -ForegroundColor DarkGray
-
-    # ---- Every launch: compare installed source commit with the live main branch. ----
-    # This desktop launcher follows main directly; it must not wait for an APK release.
-    $have = Test-Path -LiteralPath (Join-Path $www 'index.html') -PathType Leaf
-    $localVer = ''
-    if (Test-Path -LiteralPath $verFile -PathType Leaf) {
-        $localVer = ([IO.File]::ReadAllText($verFile)).Trim().ToLowerInvariant()
-    }
-    $remoteVer = Get-LatestVersion $apiUrl
-
-    if (-not $remoteVer) {
-        Write-Host ''
-        Write-Host 'Could not verify the latest main-branch commit from GitHub.' -ForegroundColor Yellow
-        if ($have) {
-            Write-Host 'Your existing DePDF installation will be used. Update checking will retry next time.' -ForegroundColor DarkGray
-        }
-    }
-
-    # Old release-tag values (v1.0.21) are intentionally treated as stale: this launcher
-    # tracks main commits, so upgrading from the earlier release-based script happens once.
-    $needDownload = (-not $have) -or ($remoteVer -ne '' -and $remoteVer -ne $localVer)
-
-    if ($needDownload) {
-        Write-Host ''
-        if ($have) {
-            Write-Host 'A newer DePDF source build is available on main. Updating...' -ForegroundColor Cyan
-        } else {
-            Write-Host 'DePDF is not installed in the selected folder. Downloading the latest main build...' -ForegroundColor Cyan
-        }
-
-        if ($remoteVer -ne '') {
-            $zipUrl = 'https://github.com/' + $repo + '/archive/' + $remoteVer + '.zip'
-        } else {
-            # First installation can still proceed when the GitHub API is unavailable.
-            $zipUrl = 'https://github.com/' + $repo + '/archive/HEAD.zip'
-        }
-
-        try {
-            Install-App $zipUrl $root $www
-            if ($remoteVer -ne '') {
-                [IO.File]::WriteAllText($verFile, $remoteVer)
-            } elseif (Test-Path -LiteralPath $verFile) {
-                Remove-Item -LiteralPath $verFile -Force -ErrorAction SilentlyContinue
-            }
-
-            if ($have) {
-                Write-Host 'DePDF updated successfully to the latest main build.' -ForegroundColor Green
-            } else {
-                Write-Host 'DePDF downloaded and installed successfully.' -ForegroundColor Green
-            }
-        } catch {
-            if ($have) {
-                Write-Host ('Could not update DePDF (' + $_.Exception.Message + '). Your previous installation was preserved.') -ForegroundColor Yellow
-            } else {
-                throw
-            }
-        }
-    }
-
-    # ---- Show the installed source revision and current main revision. ----
-    $installedVer = ''
-    if (Test-Path -LiteralPath $verFile -PathType Leaf) {
-        $installedVer = ([IO.File]::ReadAllText($verFile)).Trim().ToLowerInvariant()
-    }
-
-    $installedLabel = 'Unknown (version could not be recorded)'
-    if ($installedVer -match '^[0-9a-f]{40}$') {
-        $installedLabel = $installedVer.Substring(0, 12)
-    } elseif ($installedVer -match '^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
-        $installedLabel = 'Legacy release ' + $installedVer + ' (will update from main)'
-    } elseif ($installedVer) {
-        $installedLabel = $installedVer
-    } elseif (-not (Test-Path -LiteralPath (Join-Path $www 'index.html') -PathType Leaf)) {
-        $installedLabel = 'Not installed'
-    }
-
-    Write-Host ''
-    Write-Host ('Installed main commit: ' + $installedLabel) -ForegroundColor Green
-
-    if ($remoteVer -match '^[0-9a-f]{40}$') {
-        $latestLabel = $remoteVer.Substring(0, 12)
-        Write-Host ('Latest main commit: ' + $latestLabel) -ForegroundColor Cyan
-
-        if ($installedVer -eq $remoteVer) {
-            Write-Host 'Status: DePDF is up to date with main.' -ForegroundColor Green
-        } elseif (Test-Path -LiteralPath (Join-Path $www 'index.html') -PathType Leaf) {
-            Write-Host 'Status: An update is available or the previous update could not be installed.' -ForegroundColor Yellow
-        }
+    $base = Split-Path -Parent $env:DEPDF_SELF
+    $root = Get-InstallRoot
+    if (-not $root) { exit 0 }
+    $cache = Join-Path $root 'windows-v1'
+    Write-Host "Installation folder: $cache" -ForegroundColor Cyan
+    [IO.Directory]::CreateDirectory($cache) | Out-Null
+    $standalone = $false
+    if ($env:DEPDF_MODE -eq 'local') {
+        if (-not (Test-AppFiles $base)) { throw 'Local checkout is incomplete.' }
+        $app = $base
+    } elseif (Test-Checkout $base) {
+        $app = $base
     } else {
-        Write-Host 'Latest main commit: Unavailable' -ForegroundColor Yellow
-        Write-Host 'Status: The installed build will be used; update status could not be verified.' -ForegroundColor DarkGray
+        $standalone = $true
+        $app = Get-WindowsBundle $cache
     }
-
+    if (-not $app) {
+        if ($env:DEPDF_MODE -eq 'check') { throw 'Cannot verify an installed Windows bundle.' }
+        if (-not (Test-Path -LiteralPath (Join-Path $root 'www\index.html'))) {
+            throw 'No verified Windows bundle is available. Connect to the internet or use the complete checkout.'
+        }
+        $app = $root
+        $env:DEPDF_MODE = 'fallback'
+    }
+    Write-Host "DePDF files: $app" -ForegroundColor Green
+    $www = Join-Path $app 'www'
+    $exe = $null
+    if ($env:DEPDF_MODE -ne 'fallback') {
+        try {
+            $exe = Install-PrivateRuntime $cache
+            $hostFile = Join-Path $app 'windows\host.py'
+            if ($env:DEPDF_MODE -eq 'check' -or $standalone) {
+                & $exe -I -B $hostFile --check
+                if ($LASTEXITCODE -ne 0) {
+                    $previous = Get-CachedBundle $cache
+                    if (-not $standalone -or -not $previous -or $previous -eq $app) { throw 'Native host self-test failed.' }
+                    Write-Host 'Update failed its startup check. Restoring the previous installation.' -ForegroundColor Yellow
+                    $app = $previous
+                    $www = Join-Path $app 'www'
+                    $hostFile = Join-Path $app 'windows\host.py'
+                    & $exe -I -B $hostFile --check
+                    if ($LASTEXITCODE -ne 0) { throw 'Previous host failed its startup check.' }
+                }
+            }
+            if ($standalone) { Save-BundleVersion $cache $app }
+            if ($env:DEPDF_MODE -eq 'check') { return }
+        } catch {
+            if ($env:DEPDF_MODE -eq 'check') { throw }
+            Write-Host ('Native startup failed: ' + $_.Exception.Message) -ForegroundColor Yellow
+            $exe = $null
+        }
+    }
     $served = $false
-
-    # ---- Preferred: Python 3 web server (127.0.0.1 only, nothing leaves this computer) ----
-    $port = 0
-    foreach ($p in 48711..48720) { if (Test-PortFree $p) { $port = $p; break } }
-    if ($port -eq 0) { throw 'Could not find a free port to run DePDF on.' }
-
-    $py = $null
-    if (-not $env:DEPDF_PRIVATE_PYTHON) { $py = Find-Python }
-    if (-not $py) {
-        try { $py = Get-PrivatePython $root }
-        catch { Write-Host ('Could not set up Python: ' + $_.Exception.Message) -ForegroundColor Yellow; $py = $null }
-    }
-    if ($py) {
-        $serve = Join-Path $root 'serve.py'
-        [IO.File]::WriteAllText($serve, $pySrc, (New-Object System.Text.UTF8Encoding($false)))
-        $pyArgs = @()
-        if ($py.Count -gt 1) { $pyArgs = @($py[1..($py.Count - 1)]) }
-        $pyArgs += ('"' + $serve + '"'), ('"' + $www + '"'), "$port"
-        $proc = Start-Process -FilePath $py[0] -ArgumentList $pyArgs -NoNewWindow -PassThru
-
-        $ready = $false
-        for ($i = 0; $i -lt 80; $i++) {
-            if ($proc.HasExited) { break }
-            $tc = New-Object System.Net.Sockets.TcpClient
-            try { $tc.Connect('127.0.0.1', $port); $ready = $true } catch { Start-Sleep -Milliseconds 250 } finally { $tc.Close() }
-            if ($ready) { break }
-        }
-        if ($ready) {
-            $url = "http://127.0.0.1:$port/"
-            Write-Host ''
-            Write-Host "DePDF is running at $url (Python server)" -ForegroundColor Green
-            Write-Host ('Stored in: ' + $root)
-            Write-Host 'DePDF should open in its own window now. Keep this black window open while you use it.'
-            Write-Host 'Close this black window to stop DePDF. Your PDFs never leave this computer.'
-            Open-App $url
-            $proc.WaitForExit()
-            $served = $true
-        } else {
-            try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
-            Write-Host 'The Python server did not start, using the built-in server instead.' -ForegroundColor Yellow
+    if ($exe) {
+        foreach ($port in 48711..48720) {
+            if (-not (Test-PortFree $port)) { continue }
+            $arguments = @('-I', '-B', ('"' + $hostFile + '"'), '--port', "$port", '--no-browser')
+            $proc = Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -PassThru
+            $ready = $false
+            for ($i = 0; $i -lt 80; $i++) {
+                if ($proc.HasExited) { break }
+                $tc = New-Object System.Net.Sockets.TcpClient
+                try { $tc.Connect('127.0.0.1', $port); $ready = $true; break }
+                catch { Start-Sleep -Milliseconds 250 }
+                finally { $tc.Close() }
+            }
+            if ($ready -and -not $proc.HasExited) {
+                $url = "http://127.0.0.1:$port/"
+                Write-Host "DePDF is running at $url (native preferred)" -ForegroundColor Green
+                Write-Host 'Keep this window open while using DePDF. Close it to stop.'
+                Install-DesktopShortcut $cache $app $standalone ([Environment]::GetFolderPath("DesktopDirectory"))
+                Open-App $url
+                $proc.WaitForExit()
+                $served = $true
+            } elseif (-not $proc.HasExited) { $proc.Kill() }
+            break
         }
     }
-
+    if (-not $served) { Write-Host 'Using bundled WebAssembly.' -ForegroundColor Yellow }
     # ---- Fallback: built-in PowerShell server (used when Python 3 is not installed) ----
     if (-not $served) {
         $mime = @{
@@ -455,6 +482,7 @@ try {
         Write-Host 'DePDF should open in its own window now. Keep this black window open while you use it.'
         Write-Host 'Close this black window to stop DePDF. Your PDFs never leave this computer.'
         Write-Host 'Files served (if loading ever gets stuck, the last line below shows which file):' -ForegroundColor DarkGray
+        Install-DesktopShortcut $cache $app $standalone ([Environment]::GetFolderPath("DesktopDirectory"))
         Open-App $url
 
         while ($listener.IsListening) {
@@ -489,5 +517,5 @@ try {
 } catch {
     Write-Host ''
     Write-Host ('Something went wrong: ' + $_.Exception.Message) -ForegroundColor Red
-    Write-Host 'Check your internet connection (needed on the first run only) and try again.'
+    exit 1
 }

@@ -134,6 +134,42 @@ def _soft_mask_mean_opacity(doc, image_xref: int) -> Optional[float]:
         pix = None
 
 
+def _page_image_info(page):
+    """Resolve placements by MuPDF image identity without decoding full pixel buffers."""
+    try:
+        # Keep the text page alive while comparing its images with the resource
+        # cache. Never retain native addresses across pages or document edits.
+        tp = page.get_textpage(flags=fitz.TEXT_PRESERVE_IMAGES)
+        infos = tp.extractIMGINFO()
+        if not infos:
+            return []
+        mu = fitz.mupdf
+        pdf = fitz._as_pdf_document(page.parent)
+        by_image = {}
+        for resource in page.get_images():
+            xref = resource[0]
+            obj = mu.pdf_new_indirect(pdf, xref, 0)
+            image = mu.pdf_load_image(pdf, obj)
+            by_image[image.m_internal_value()] = xref
+        placements = {}
+        for index, block in enumerate(tp.this):
+            if block.m_internal.type == mu.FZ_STEXT_BLOCK_IMAGE:
+                image = block.i_image()
+                matched_xref = by_image.get(image.m_internal_value())
+                if not matched_xref:
+                    break  # Inline image or cache miss. Use the public resolver.
+                # extractIMGINFO numbers blocks including intervening text.
+                placements[index] = matched_xref
+        else:
+            for info in infos:
+                info["xref"] = placements[info["number"]]
+            return infos
+    except Exception:
+        # The low-level bindings vary between PyMuPDF versions.
+        pass
+    return page.get_image_info(xrefs=True)
+
+
 def _collect_image_inventory(doc) -> dict:
     """Collect visible image XRefs, page placements, dimensions, and mask data."""
     inventory = {}
@@ -142,7 +178,7 @@ def _collect_image_inventory(doc) -> dict:
         page_rect = page.rect
         page_area = max(1.0, page_rect.width * page_rect.height)
         try:
-            infos = page.get_image_info(xrefs=True)
+            infos = _page_image_info(page)
         except Exception:
             infos = []
         for info in infos:
@@ -294,7 +330,7 @@ def _strip_image_metadata(doc) -> dict:
     # rewritten as ordinary image XObjects, so count and report them.
     for page in doc:
         try:
-            page_images = page.get_image_info(xrefs=True)
+            page_images = _page_image_info(page)
         except Exception:
             page_images = []
         for item in page_images:
@@ -669,65 +705,41 @@ def _pdf_tokens(data: bytes):
             yield ("word", data[start:index], start, index)
 
 
-def _text_object_spans(content: bytes) -> List[Tuple[int, int, bytes]]:
-    """Locate BT...ET text objects while ignoring occurrences inside strings/comments."""
-    spans: List[Tuple[int, int, bytes]] = []
+def _shown_text_objects(content: bytes):
+    """Yield BT...ET bounds and displayed strings in one tokenization pass."""
     start = None
-    body_start = None
+    pending = []
+    shown = []
     for kind, value, token_start, token_end in _pdf_tokens(content):
-        if kind != "word":
-            continue
-        if value == b"BT":
+        if kind == "word" and value == b"BT":
             start = token_start
-            body_start = token_end
-        elif value == b"ET" and start is not None and body_start is not None:
-            spans.append((start, token_end, content[body_start:token_start]))
+            pending, shown = [], []
+        elif start is None:
+            continue
+        elif kind == "word" and value == b"ET":
+            if shown:
+                yield start, token_end, shown
             start = None
-            body_start = None
-    return spans
+        elif kind == "string":
+            pending.append(value)
+        elif kind == "word" and re.fullmatch(rb"[A-Za-z]+|['\"]", value):
+            if value in (b"Tj", b"TJ", b"'", b'"'):
+                shown.extend(pending)
+            pending = []
 
 
-def _shown_strings_in_text_object(body: bytes) -> List[bytes]:
-    """Extract strings passed to PDF text-show operators inside one BT...ET object."""
-    pending: List[Tuple[str, bytes]] = []
-    shown: List[bytes] = []
-    text_show_ops = {b"Tj", b"TJ", b"'", b'"'}
-    for kind, value, _, _ in _pdf_tokens(body):
-        if kind == "string":
-            pending.append((kind, value))
-            continue
-        if kind in ("delimiter", "name", "other"):
-            pending.append((kind, value))
-            continue
-        if kind == "word":
-            is_operator = bool(re.fullmatch(rb"[A-Za-z]+|['\"]", value))
-            if is_operator:
-                if value in text_show_ops:
-                    shown.extend(token_value for token_kind, token_value in pending if token_kind == "string")
-                pending = []
-            else:
-                pending.append((kind, value))
-    return shown
-
-
-def _text_strings_match_phrase(strings: List[bytes], phrase: str) -> bool:
-    """Check whether all text-show strings in an object represent just one phrase."""
-    target = _normalize_phrase_text(phrase)
-    if not target or not strings:
-        return False
-    encodings = ("utf-16-be", "utf-16-le", "utf-8-sig", "cp1252", "latin-1")
-    candidates: List[str] = []
+def _text_strings_match_phrase(strings: List[bytes], targets: set) -> bool:
+    """Decode each candidate once for all requested watermark phrases."""
     joined = b"".join(strings)
-    for encoding in encodings:
-        try:
-            candidates.append(joined.decode(encoding, errors="ignore"))
-        except Exception:
-            pass
-        try:
-            candidates.append("".join(part.decode(encoding, errors="ignore") for part in strings))
-        except Exception:
-            pass
-    return any(_normalize_phrase_text(candidate) == target for candidate in candidates)
+    for encoding in ("utf-16-be", "utf-16-le", "utf-8-sig", "cp1252", "latin-1"):
+        decoded = joined.decode(encoding, errors="ignore")
+        if _normalize_phrase_text(decoded) in targets:
+            return True
+        if len(strings) > 1:
+            parts = "".join(part.decode(encoding, errors="ignore") for part in strings)
+            if parts != decoded and _normalize_phrase_text(parts) in targets:
+                return True
+    return False
 
 
 def remove_standalone_watermark_text_objects(page, phrases: List[str]) -> int:
@@ -737,8 +749,9 @@ def remove_standalone_watermark_text_objects(page, phrases: List[str]) -> int:
     unrelated text underneath a rotated / diagonal watermark. Only objects whose
     displayed text is exactly one of the requested watermark phrases are removed.
     """
-    phrases = [phrase for phrase in phrases if _normalize_phrase_text(phrase)]
-    if not phrases:
+    targets = {_normalize_phrase_text(phrase) for phrase in phrases}
+    targets.discard("")
+    if not targets:
         return 0
     try:
         content = page.read_contents()
@@ -748,9 +761,8 @@ def remove_standalone_watermark_text_objects(page, phrases: List[str]) -> int:
         return 0
 
     removals: List[Tuple[int, int]] = []
-    for start, end, body in _text_object_spans(content):
-        shown = _shown_strings_in_text_object(body)
-        if shown and any(_text_strings_match_phrase(shown, phrase) for phrase in phrases):
+    for start, end, shown in _shown_text_objects(content):
+        if _text_strings_match_phrase(shown, targets):
             removals.append((start, end))
 
     if not removals:
@@ -813,15 +825,9 @@ def _rect_overlaps_other_content(page, rect, phrase: str, check_graphics: bool =
     except Exception:
         pass
     try:
-        seen_xrefs = set()
-        for image_info in page.get_images(full=True):
-            image_xref = image_info[0]
-            if image_xref in seen_xrefs:
-                continue
-            seen_xrefs.add(image_xref)
-            for image_rect in page.get_image_rects(image_xref):
-                if rect.intersects(fitz.Rect(image_rect)):
-                    return True
+        for image in page.get_image_info():
+            if rect.intersects(fitz.Rect(image["bbox"])):
+                return True
     except Exception:
         pass
     return False
@@ -872,7 +878,7 @@ def _region_is_flat(gray_pix, rect) -> bool:
         y1 = min(gray_pix.height, int(rect.y1) + 1)
         if x1 <= x0 or y1 <= y0:
             return True
-        data = gray_pix.samples
+        data = gray_pix.samples_mv
         stride = gray_pix.stride
         lo, hi = 255, 0
         for row in range(y0, y1):
@@ -880,6 +886,8 @@ def _region_is_flat(gray_pix, rect) -> bool:
             if chunk:
                 lo = min(lo, min(chunk))
                 hi = max(hi, max(chunk))
+                if hi - lo >= _FLAT_RANGE:
+                    return False
         return (hi - lo) < _FLAT_RANGE
     except Exception:
         return False
@@ -1532,16 +1540,6 @@ def clean_pdf(
         hidden_removed = 0
         hidden_skipped = 0
         hidden_ocr_kept = 0
-        image_metadata_stats = {
-            "image_xrefs_scanned": 0,
-            "pdf_metadata_references_removed": 0,
-            "jpeg_metadata_segments_removed": 0,
-            "jpeg_images_updated": 0,
-            "inline_or_unresolved_image_instances": 0,
-            "unsupported_image_xrefs": [],
-            "failed_image_xrefs": [],
-        }
-
         # Snapshot visible image placements before changing page streams. Automatic
         # detection only selects large, mostly transparent images; the manual XRef
         # field lets a user explicitly select image watermarks that use other methods.
@@ -1567,28 +1565,7 @@ def clean_pdf(
             hidden_skipped += counts["hidden_skipped"]
             hidden_ocr_kept += counts["hidden_ocr_kept"]
 
-            if True:
-                say(f"Processing page {page_index + 1} of {page_count}...")
-
-        # Metadata cleanup is separate from page-content redaction.
-        if options.remove_metadata:
-            say("Removing standard and XML metadata...")
-            try:
-                doc.set_metadata({
-                    "title": "", "author": "", "subject": "", "keywords": "",
-                    "creator": "", "producer": "", "creationDate": "",
-                    "modDate": "", "trapped": "",
-                })
-            except Exception:
-                # Fallback for PDFs with unusual metadata dictionaries.
-                doc.set_metadata({})
-            try:
-                doc.del_xml_metadata()
-            except Exception:
-                try:
-                    doc.set_xml_metadata("")
-                except Exception:
-                    pass
+            say(f"Processing page {page_index + 1} of {page_count}...")
 
         if options.remove_annotations:
             say("Removing page annotations and stamps...")
@@ -1616,26 +1593,7 @@ def clean_pdf(
                     except Exception:
                         pass
 
-        if options.remove_attachments_js:
-            say("Removing embedded attachments and JavaScript actions...")
-            # Avoid touching page content, form values, or hyperlinks while scrubbing
-            # document-level extras.
-            doc.scrub(
-                attached_files=True,
-                clean_pages=False,
-                embedded_files=True,
-                hidden_text=False,
-                javascript=True,
-                metadata=False,
-                redactions=False,
-                redact_images=0,
-                remove_links=False,
-                reset_fields=False,
-                reset_responses=False,
-                thumbnails=False,
-                xml_metadata=False,
-            )
-
+        # _save_history_free always scrubs metadata, attachments and scripts.
         say("Removing metadata from embedded image objects...")
         image_metadata_stats = _strip_image_metadata(doc)
 
@@ -1700,9 +1658,8 @@ def unlock_pdf(input_path: str, output_path: str, password: str) -> str:
         raise ValueError("Output filename must end in .pdf.")
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    probe = fitz.open(str(src))
-    source_required_password = bool(probe.needs_pass)
-    probe.close()
+    with fitz.open(str(src)) as probe:
+        source_required_password = bool(probe.needs_pass)
     doc = open_pdf(str(src), password)
     try:
         page_count = len(doc)

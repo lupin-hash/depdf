@@ -1,6 +1,8 @@
 *.iml
 .gradle/
-/local.properties
+.kotlin/
+*.dpapi
+local.properties
 /.idea/
 /build/
 /app/build/
@@ -8,8 +10,55 @@
 /PDFCleaner-debug.apk
 *.apk
 *.aab
+
+# Local environment settings. Keep only placeholder values in templates.
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!.env.template
+
+# Android signing and private keys
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.ppk
+key.properties
+keystore.properties
+signing.properties
+secrets.properties
+gradle-local.properties
+
+# Local credentials and service accounts
+.ssh/
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+.aws/
+.npmrc
+.netrc
+_netrc
+.git-credentials
+secrets/
+.secrets/
+secrets.json
+secrets.yaml
+secrets.yml
+credentials.json
+client_secret*.json
+service-account*.json
+serviceAccount*.json
+*-firebase-adminsdk-*.json
+
+# Local logs and crash dumps can include file paths or document data
+*.log
+*.hprof
+*.dmp
 
 /node_modules/
 /app/src/main/assets/public/
@@ -20,3 +69,5 @@
 /app/capacitor.build.gradle
 /dist/
 /app/src/main/res/xml/config.xml
+
+__pycache__/

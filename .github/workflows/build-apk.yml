@@ -1,12 +1,6 @@
 name: Build APK
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'DePDF-Windows.bat'
-      - '.github/workflows/update-windows-launcher.yml'
-      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
     inputs:
       version:
@@ -14,7 +8,7 @@ on:
         required: false
         type: string
 
-# Serialize releases so two main pushes cannot choose the same next version.
+# Serialize manual releases so two runs cannot choose the same next version.
 concurrency:
   group: depdf-release
   cancel-in-progress: false

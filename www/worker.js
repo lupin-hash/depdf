@@ -69,12 +69,11 @@ const handlers = {
     py.FS.writeFile(path, new Uint8Array(buffer));
     return {};
   },
-  get({ path }) {
+  get({ path, discard = false }) {
+    // FS.readFile allocates a standalone Uint8Array, safe to transfer directly.
     const data = py.FS.readFile(path);
-    // copy so the buffer can be transferred
-    const copy = new Uint8Array(data.length);
-    copy.set(data);
-    return { __transfer: [copy.buffer], buffer: copy.buffer };
+    if (discard) py.FS.unlink(path);
+    return { __transfer: [data.buffer], buffer: data.buffer };
   },
   rm({ paths }) {
     eng.close_preview_cache();

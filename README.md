@@ -1,10 +1,12 @@
 # DePDF
 
+**Windows 11 x64 desktop** — Open `dist\DePDF-Setup.exe` for the graphical installer. See the [desktop guide](windows/DESKTOP.md) for the unsigned build, installation, offline use, updates and tests. The older BAT launcher remains available separately.
+
 **A privacy-focused, on-device workspace for reviewing, organizing, and preparing PDF documents.**
 
 DePDF provides tools to inspect PDF files, make selected adjustments, and export separate copies for personal, educational, and professional document workflows. It is designed to make document review and preparation easier while giving users control over the changes they apply. Available operations depend on the structure of each PDF and the options selected.
 
-PDF processing runs locally on your device using **PyMuPDF** through **Pyodide/WebAssembly**. DePDF does not need to upload your documents to an online PDF-processing service.
+On Windows, double-click **DePDF-Windows.bat** to [install and run the native PDF engine](windows/README.md). The first launch requires internet access. On first launch, choose or create a folder in the Windows folder picker and click **OK**. **Cancel** exits without changing the saved location. The launcher saves your choice in `%APPDATA%\DePDF\location.txt` and uses the `windows-v1` subfolder for installation and updates. Setup creates a **DePDF** shortcut on your Windows desktop. It opens the installed launcher, so you can move or delete the downloaded BAT. Existing saved locations are reused. Run `DePDF-Windows.bat --choose-folder` to select a different location. Previous files remain in place. Android and static hosting use Pyodide/WebAssembly. Documents stay on your device.
 
 > **Important:** Cleaning can permanently remove content from the exported copy. Always keep your original PDF and carefully review the result before using or sharing it.
 
@@ -134,7 +136,7 @@ For multiple documents, choose **Work in batches** from the home screen and foll
 
 DePDF is built to process PDF content on the device:
 
-- The PDF engine runs in a web worker using PyMuPDF through Pyodide/WebAssembly.
+- The Windows launcher prefers native PyMuPDF. Its fallback runs PyMuPDF in a WebAssembly worker.
 - In the Android app, the web layer is blocked from making general network requests. The optional manual update check is handled by the native Android layer and contacts GitHub over HTTPS.
 - In a browser/PWA, the first launch may need to load the PDF engine and other app resources. The service worker can cache resources for later offline use when supported by the browser and hosting setup.
 - The app's PDF processing workflow does not upload the PDF to a DePDF server.
@@ -288,23 +290,11 @@ These tests check affected-text previews against cleaned PDF copies, original-fi
 
 The Android app includes a manual **Check for updates** feature. The update check uses the repository configured in `app/src/main/res/values/update.xml`. It does not automatically check for updates when the app starts.
 
-The GitHub Actions workflow at `.github/workflows/build-apk.yml` builds and publishes an APK when changes are pushed to `main`, subject to the workflow's release-signing configuration.
+Uploading code does not build an APK. Both Android workflows run manually. See the [GitHub upload guide](GITHUB-UPLOAD.md).
 
-- The first release uses the version in `package.json` (initially `1.0.0`).
-- Later pushes automatically increment the patch version unless an explicit newer version is supplied.
-- To set an exact version before the next main-branch push, run `npm version 1.0.6 --no-git-tag-version`, then commit the resulting `package.json` and `package-lock.json` changes with your app changes.
-- Alternatively, create a version tag such as `v1.0.6` on the new commit and push the branch and tag together:
-
-  ```bash
-  git push --atomic origin main v1.0.6
-  ```
-
-- **Actions → Build APK → Run workflow** also accepts an optional exact version. Leaving it blank uses automatic versioning.
-- The workflow publishes the same APK as an Actions artifact and a GitHub release. These are two download locations for one build.
-- Publishing requires the configured release signing key and credentials. Missing signing configuration stops the workflow rather than publishing a debuggable APK.
-- Commits marked `[skip ci]` skip automatic builds. Pull requests do not publish release APKs; pushing a tag alone does not trigger a second build.
-
-Check the workflow file for the current implementation before changing release automation.
+- **Actions → Build APK → Run workflow** on `main` builds and publishes a signed Android release. Leave the version blank for automatic version selection or enter an exact version. A completed release on the same commit is skipped.
+- **Actions → Android verification → Run workflow** builds a debug APK for emulator testing without publishing it.
+- CodeQL compiles the Android sources for security analysis without packaging the app. Windows workflows remain separate.
 
 ---
 

@@ -5,24 +5,38 @@ on:
     branches: [main]
     paths:
       - 'DePDF-Windows.bat'
+      - 'windows/host.py'
+      - 'www/**'
+      - 'tools/build-windows.py'
       - '.github/workflows/update-windows-launcher.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: depdf-windows-release
+
 jobs:
   refresh-launcher-release:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
-      - name: Check out main
-        uses: actions/checkout@v4
-
-      - name: Verify launcher file
-        run: test -s DePDF-Windows.bat
-
-      - name: Update the existing Windows launcher release
+      - uses: actions/checkout@v4
+      - name: Package the launcher and matching UI and host
+        run: python tools/build-windows.py
+      - name: Check fresh install and cached startup
+        shell: powershell
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'DePDF smoke test'
+          $env:APPDATA = $env:LOCALAPPDATA
+          .\dist\DePDF-Windows.bat --check
+          if ($LASTEXITCODE) { throw 'Fresh installation failed' }
+          .\dist\DePDF-Windows.bat --check
+          if ($LASTEXITCODE) { throw 'Cached startup failed' }
+      - name: Publish bundle before switching the update manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload windows-v1.0 DePDF-Windows.bat --clobber
+          gh release upload windows-v1.0 dist/DePDF-Windows.zip dist/DePDF-Windows.bat --clobber
+          if ($LASTEXITCODE) { throw 'Windows upload failed' }
+          gh release upload windows-v1.0 dist/DePDF-Windows.json --clobber

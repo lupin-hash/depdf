@@ -66,10 +66,33 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.waitForFunction(() => document.querySelector('#boot').hidden, null, { timeout: 45000 });
+  await page.locator('#md-ok').click({ timeout: 12000 });
+  await t.test('batch exports transfer complete PDFs and release temporary files', async () => {
+    await page.waitForFunction(() => document.querySelector('#boot').hidden, null, { timeout: 30000 });
+    for (const pages of [20, 30]) {
+      const result = await page.evaluate(async ({ pages, bytes }) => {
+        const input = '/in/batch/' + pages + '.pdf', output = '/out/batch/' + pages + '.pdf';
+        const rpc = window.engineRpc;
+        await rpc('put', { path: input, buffer: new Uint8Array(bytes).buffer });
+        await rpc('job', { job: { kind: 'clean', input, output, options: { watermark: 'Charlie' } } });
+        const { buffer } = await rpc('get', { path: output, discard: true });
+        const discarded = await rpc('get', { path: output }).then(() => false, () => true);
+        await rpc('put', { path: output, buffer });
+        const last = await rpc('preview', { path: output, page: pages - 1, zoom: 0.2 });
+        const words = JSON.parse((await rpc('words', { path: output, page: pages - 1 })).json);
+        await rpc('rm', { paths: [input, output] });
+        return { discarded, pages: last.pages, words: words.lines.flatMap(l => l[4].map(w => w[4])) };
+      }, { pages, bytes: Array.from(textPdf({ pages })) });
+      assert.equal(result.discarded, true);
+      assert.equal(result.pages, pages);
+      assert.deepEqual(result.words, ['Alpha', 'Bravo', 'Delta', 'Echo', 'Foxtrot']);
+    }
+  });
   await t.test('startup eraser follows loading, completes the wipe, and supports retry and reduced motion', async () => {
     for (const reducedMotion of ['no-preference', 'reduce']) {
       const startup = await browser.newPage({ viewport: { width: 412, height: 915 }, reducedMotion });
       await startup.addInitScript(() => {
+        localStorage.setItem('pdfcleaner.disclaimer.v1', '1');
         const W = window.Worker;
         window.Worker = class extends W { constructor(...args) { super(...args); window.startupWorker = this; } };
       });

@@ -1,0 +1,46 @@
+name: Android verification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run sync:android
+      - run: bash gradlew :app:assembleDebug :app:testDebugUnitTest
+      - run: python tools/verify-android.py
+      - name: Generate encrypted device fixture
+        run: |
+          python -m pip install PyMuPDF==1.28.2
+          python -c "import pymupdf as f; d=f.open();d.new_page().insert_text((50,90),'Example');d.save('build/test.pdf',encryption=f.PDF_ENCRYPT_AES_256,user_pw='test',owner_pw='owner')"
+      - name: Enable KVM for the current runner
+        run: sudo setfacl -m u:"$USER":rw /dev/kvm
+      - name: Launch disposable emulator and verify debug WebView
+        run: |
+          set -euo pipefail
+          image='system-images;android-36;google_apis;x86_64'
+          sdkmanager "${image}" emulator
+          echo no | avdmanager create avd -n depdf --package "${image}"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd depdf -port 5582 -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader >build/emulator.log 2>&1 &
+          trap 'adb -s emulator-5582 emu kill || true' EXIT
+          export ANDROID_SERIAL=emulator-5582
+          timeout 600 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 5; done'
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install -t dist/DePDF-debug.apk
+          node tests/android-device.cjs emulator-5582 build/test.pdf

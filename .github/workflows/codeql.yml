@@ -52,10 +52,10 @@ jobs:
           build-mode: ${{ matrix.build-mode }}
 
       - if: matrix.language == 'java-kotlin'
-        name: Build the app so CodeQL can trace it
+        name: Compile Android sources for CodeQL without packaging an APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew :app:compileDebugKotlin :app:compileDebugJavaWithJavac --no-daemon
 
       - uses: github/codeql-action/analyze@v3
         with:

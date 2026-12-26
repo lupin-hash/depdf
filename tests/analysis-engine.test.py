@@ -294,6 +294,27 @@ class AnalysisPreviewTests(unittest.TestCase):
         self.assertEqual(self.input.read_bytes(), original_input)
         self.assertFalse(list(Path(self.temp.name).glob('depdf-history-*')))
 
+    def test_repeated_images_resolve_without_pixel_hashes(self):
+        with fitz.open() as doc:
+            page = doc.new_page()
+            first = page.insert_image((10, 10, 90, 90), stream=b"P6\n1 1\n255\nabc")
+            page.insert_text((20, 120), "Between images")
+            page.insert_image((10, 150, 90, 230), xref=first)
+            second = page.insert_image((10, 250, 90, 330), stream=b"P6\n1 1\n255\ndef")
+            expected = page.get_image_info(xrefs=True)
+            with patch.object(fitz.Page, "get_image_info", side_effect=AssertionError("pixel hash")):
+                actual = engine._page_image_info(page)
+            self.assertEqual([i["xref"] for i in actual], [first, first, second])
+            self.assertEqual([i["bbox"] for i in actual], [i["bbox"] for i in expected])
+
+    def test_multiple_watermarks_and_split_text(self):
+        stream = b"% BT ignored ET\nBT [(DR) 20 (AFT)] TJ ET BT (Body ET) Tj ET BT (COPY) Tj ET"
+        objects = list(engine._shown_text_objects(stream))
+        self.assertEqual([o[2] for o in objects], [[b"DR", b"AFT"], [b"Body ET"], [b"COPY"]])
+        targets = {"draft", "copy"}
+        self.assertEqual([engine._text_strings_match_phrase(o[2], targets) for o in objects],
+                         [True, False, True])
+
     def test_invalid_bands_are_rejected(self):
         self.fixture()
         with self.assertRaises(ValueError):
