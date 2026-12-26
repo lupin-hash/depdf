@@ -8,7 +8,7 @@ on:
         required: true
 
 concurrency:
-  group: depdf-desktop-publish
+  group: depdf-release
   cancel-in-progress: false
 permissions:
   contents: read
@@ -97,13 +97,17 @@ jobs:
           }
           $archive = "windows-desktop-$env:DEPDF_VERSION"
           if ($versions -contains $archive) { throw 'Version already archived' }
-          gh release create $archive @assets --target $env:GITHUB_SHA --prerelease --latest=false --title "DePDF Desktop $env:DEPDF_VERSION" --notes "Windows x64. Signed update manifest. No Authenticode signature."
+          gh release create $archive @assets --target $env:GITHUB_SHA --latest=false --title "DePDF Desktop $env:DEPDF_VERSION" --notes "Windows x64. Signed update manifest. No Authenticode signature."
           if ($LASTEXITCODE) { throw 'Archive failed' }
           if ($versions -contains $tag) {
             gh release upload $tag dist/DePDF-Setup.exe dist/desktop-sha256.txt --clobber
             if ($LASTEXITCODE) { throw 'Installer upload failed' }
             gh release upload $tag dist/desktop.txt --clobber
           } else {
-            gh release create $tag @assets --target $env:GITHUB_SHA --prerelease --latest=false --title 'DePDF Desktop for Windows x64' --notes 'Rolling update channel. No Authenticode signature.'
+            gh release create $tag @assets --target $env:GITHUB_SHA --latest=false --title 'DePDF Desktop for Windows x64' --notes 'Rolling update channel. No Authenticode signature.'
           }
           if ($LASTEXITCODE) { throw 'Channel publication failed' }
+      - name: Refresh only the Windows installer on Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/combined-release.cjs sync

@@ -129,17 +129,19 @@ jobs:
           path: dist/DePDF-${{ env.APP_VERSION }}.apk
           if-no-files-found: error
 
-      - name: Publish the same APK and tag this commit
+      - name: Publish both downloads on the Android version tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_STATE: ${{ needs.version.outputs.release_state }}
         run: |
+          node .github/scripts/combined-release.cjs prepare
+          assets=("dist/DePDF-$APP_VERSION.apk" dist/DePDF-Setup.exe)
+          title="DePDF $APP_VERSION for Android and Windows"
           if [ "$RELEASE_STATE" = missing ]; then
-            gh release create "$RELEASE_TAG" "dist/DePDF-$APP_VERSION.apk" \
-              --target "$GITHUB_SHA" --title "DePDF $APP_VERSION" --generate-notes
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --target "$GITHUB_SHA" --title "$title" --latest --generate-notes \
+              --notes "Install the APK on Android or DePDF-Setup.exe on Windows x64. Windows uses independent version numbers."
           else
-            gh release upload "$RELEASE_TAG" "dist/DePDF-$APP_VERSION.apk" --clobber
-            if [ "$RELEASE_STATE" = draft ]; then
-              gh release edit "$RELEASE_TAG" --draft=false
-            fi
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --title "$title" --latest
           fi

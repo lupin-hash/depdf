@@ -20,7 +20,7 @@ The local update identity is already initialized. The private key is protected b
 powershell.exe -NoProfile -File tools/desktop-release.ps1 configure-github
 ~~~
 
-4. Dispatch **Publish DePDF Desktop** from main with a new version such as 1.0.0.3. The workflow builds and tests on a fresh Windows runner, signs and verifies the candidate, then exercises an actual installed upgrade before publishing. The versioned windows-desktop-<version> archive and the rolling windows-desktop release are prereleases so Android's latest release stays separate. The installer is uploaded before the manifest. A transient mismatch is rejected. If the archive succeeds but the channel upload fails, repair the channel with the same verified assets or dispatch a higher version.
+4. Dispatch **Publish DePDF Desktop** from main with a new version such as 1.0.0.3. The workflow builds and tests on a fresh Windows runner, signs and verifies the candidate, then exercises an actual installed upgrade before publishing. The versioned windows-desktop-<version> archive and the rolling windows-desktop release are stable releases kept off Latest. The workflow also refreshes only DePDF-Setup.exe on the latest Android release. Manual Build APK runs verify the signed Windows installer and include it alongside the APK on Latest. Both workflows share a release queue. Ordinary pushes do not build APKs. The installer is uploaded before the manifest. A transient mismatch is rejected. If the archive succeeds but the channel upload fails, repair the channel with the same verified assets or dispatch a higher version.
 
 This is a manual release trigger. Routine pushes can run the build checks without publishing. No existing APK or BAT asset is used for Windows updates.
 
