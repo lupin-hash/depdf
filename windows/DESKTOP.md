@@ -4,9 +4,9 @@
 
 See the [release guide](RELEASE.md) for signed automatic updates, GitHub automation and isolated platform testing.
 
-This build targets Windows 11 x64 with the included .NET Framework 4.8 or later. It is an unsigned test build. Verify the source before running it and leave Windows security protections enabled. No release has been published.
+[Download DePDF-Setup.exe](https://github.com/lupin-hash/depdf/releases/latest/download/DePDF-Setup.exe) for Windows 11 x64 with .NET Framework 4.8 or later. The update manifest is signed. The installer lacks an Authenticode signature, so Windows may show an unknown publisher.
 
-1. Open **dist\DePDF-Setup.exe**. Browse to a writable parent folder. Setup creates **DePDF Desktop** inside it and registers DePDF for the current user. Choose a short local path. Existing EXE installations retain their path. A legacy BAT location is suggested for first installation if available.
+1. Open **DePDF-Setup.exe**. Browse to a writable parent folder. Setup creates **DePDF Desktop** inside it and registers DePDF for the current user. Choose a short local path. Existing EXE installations retain their path. A legacy BAT location is suggested for first installation if available.
 2. Open **DePDF** on the Desktop or Start menu. If an unrelated shortcut or the old BAT owns that name, use **DePDF Desktop**. The BAT and its data remain separate. The EXE does not import browser or Android data.
 3. Open an authorized PDF and enter its password if prompted. From the viewer's options menu use **Unlock** to save a decrypted copy, or **Analyze** and then **Clean PDF**. For batches, review the individual options before analyzing. Confirm the output name and choose a folder. Existing names receive numeric suffixes. Check your results before sharing. Removal of every watermark or identifying detail is not guaranteed.
 4. Close the window to stop processing. Completed copies stay in the selected folder. If the engine stops, reopen the original after restarting. A failed export is never automatically rerun. The **On-device · Windows** label indicates native processing. Use **DePDF.exe --fallback** for the bundled WebAssembly engine. Low available memory or a failed native startup check can also select WebAssembly.
@@ -40,7 +40,7 @@ node --test tests/windows.cjs
 npm.cmd run test:viewer
 ~~~
 
-The build includes an RSA update verifier test and a packaged native self-test. The desktop test runs the real installer and shell with a unique DEPDF_TEST_HOME, redirected shortcuts, synthetic inputs, automated folder choices and a temporary WebView2 debugging port. Run it on an interactive Windows desktop. Do not set those environment overrides for normal use. CI builds unsigned artifacts separately from Android and the BAT workflow.
+The build includes an RSA update verifier test and a packaged native self-test. The desktop test runs the real installer and shell with a unique DEPDF_TEST_HOME, redirected shortcuts, synthetic inputs, automated folder choices and a temporary WebView2 debugging port. Run it on an interactive Windows desktop. Do not set those environment overrides for normal use. CI builds unsigned artifacts separately from Android.
 
 ## Updates and distribution
 

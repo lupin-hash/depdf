@@ -1,12 +1,12 @@
 # DePDF
 
-**Windows 11 x64 desktop** — Open `dist\DePDF-Setup.exe` for the graphical installer. See the [desktop guide](windows/DESKTOP.md) for the unsigned build, installation, offline use, updates and tests. The older BAT launcher remains available separately.
+**Windows 11 x64** — [Download DePDF-Setup.exe](https://github.com/lupin-hash/depdf/releases/latest/download/DePDF-Setup.exe) and run the installer. See the [desktop guide](windows/DESKTOP.md) for setup, offline use and updates.
 
 **A privacy-focused, on-device workspace for reviewing, organizing, and preparing PDF documents.**
 
 DePDF provides tools to inspect PDF files, make selected adjustments, and export separate copies for personal, educational, and professional document workflows. It is designed to make document review and preparation easier while giving users control over the changes they apply. Available operations depend on the structure of each PDF and the options selected.
 
-On Windows, double-click **DePDF-Windows.bat** to [install and run the native PDF engine](windows/README.md). The first launch requires internet access. On first launch, choose or create a folder in the Windows folder picker and click **OK**. **Cancel** exits without changing the saved location. The launcher saves your choice in `%APPDATA%\DePDF\location.txt` and uses the `windows-v1` subfolder for installation and updates. Setup creates a **DePDF** shortcut on your Windows desktop. It opens the installed launcher, so you can move or delete the downloaded BAT. Existing saved locations are reused. Run `DePDF-Windows.bat --choose-folder` to select a different location. Previous files remain in place. Android and static hosting use Pyodide/WebAssembly. Documents stay on your device.
+Windows uses a bundled native PDF engine. Android and static hosting use Pyodide/WebAssembly. Documents stay on your device.
 
 > **Important:** Cleaning can permanently remove content from the exported copy. Always keep your original PDF and carefully review the result before using or sharing it.
 
@@ -136,7 +136,7 @@ For multiple documents, choose **Work in batches** from the home screen and foll
 
 DePDF is built to process PDF content on the device:
 
-- The Windows launcher prefers native PyMuPDF. Its fallback runs PyMuPDF in a WebAssembly worker.
+- The Windows desktop app uses native PyMuPDF with a WebAssembly worker as a fallback.
 - In the Android app, the web layer is blocked from making general network requests. The optional manual update check is handled by the native Android layer and contacts GitHub over HTTPS.
 - In a browser/PWA, the first launch may need to load the PDF engine and other app resources. The service worker can cache resources for later offline use when supported by the browser and hosting setup.
 - The app's PDF processing workflow does not upload the PDF to a DePDF server.
@@ -188,7 +188,7 @@ The repository includes the **Capacitor 8 Android project** and the web applicat
 
 The web interface can be served from a compatible web server. Offline behavior depends on the browser, service-worker support, and whether the required app and PDF-engine resources have been cached. A first launch may require an internet connection to load the PDF engine when resources are not bundled or cached.
 
-The repository's native build instructions below are for Android. A separately distributed Windows launcher or desktop package may have its own installation and update procedure; it is not produced by the Android build commands in this README.
+The commands below build Android. For the Windows installer, follow the [desktop build instructions](windows/DESKTOP.md).
 
 ---
 

@@ -1,6 +1,6 @@
 # Upload DePDF to GitHub
 
-Use the existing [lupin-hash/depdf repository](https://github.com/lupin-hash/depdf). A regular push will no longer build or publish an Android APK once the updated workflows are on the branch. Windows jobs and CodeQL security checks can still run.
+Use the [lupin-hash/depdf repository](https://github.com/lupin-hash/depdf). Regular pushes do not publish releases or build APKs. Windows checks and CodeQL may still run.
 
 ## First upload with GitHub Desktop
 
@@ -9,14 +9,14 @@ Use the existing [lupin-hash/depdf repository](https://github.com/lupin-hash/dep
 3. Choose **Repository → Show in Explorer**. Keep this window open. It is the destination.
 4. In another Explorer window, open the supplied **GitHub-Upload** folder. If you received a ZIP, extract it first. Copy **all the items inside** the folder together, including `.github` and `.gitignore`. Paste them directly into the destination beside `package.json`. Merge matching folders and replace matching files. Keep the existing `.git` folder. The update contains only the changed and new files for the existing repository.
 5. In GitHub Desktop, review **Changes**. Check that the paths include `.github/workflows/build-apk.yml` and `.github/workflows/codeql.yml` directly at the root. Stop if you see a nested `GitHub-Upload/`, unexpected deletions, documents, keys or generated binaries.
-6. If direct commits to `main` are allowed, use the summary `Add Windows desktop support and make APK builds manual [skip ci]`. Choose **Commit to main**, then **Push origin**. The one-time skip also avoids publishing a legacy Windows launcher during this import. If required checks or branch rules apply, use a new branch and a pull request instead. Omit the skip marker so required checks can run. The older Windows launcher workflow can publish BAT assets on merge.
+6. Review the changes, write a commit summary, choose **Commit to main**, then **Push origin**. If branch protection requires a pull request, use a new branch instead.
 7. On GitHub, open **Code → .github → workflows → build-apk.yml** on `main`. Under `on:`, confirm only `workflow_dispatch:` appears. Check `codeql.yml` uses compile tasks instead of `assembleDebug`.
 
 ## Later uploads
 
 1. Pull the latest `main` in GitHub Desktop. Edit the files in that clone or copy only the files you changed into their corresponding folders. The supplied update folder is a one-time snapshot.
 2. Review the file list, enter a normal commit message, commit, and push. You don't need a skip marker to prevent APK builds. Avoid reusing older workflow files.
-3. Check **Actions**. CodeQL may compile Java and Kotlin. Windows checks may build the desktop app. The existing **Update Windows Launcher** job can publish the legacy BAT/ZIP for matching changes. None of these packages an APK.
+3. Check **Actions**. Windows checks and CodeQL can run independently of the manual Android workflows.
 
 ## Choose when to release
 
