@@ -9,11 +9,11 @@ using System.Threading.Tasks;
 
 static class Updates {
     const string Feed="https://github.com/lupin-hash/depdf/releases/download/windows-desktop/";
-    static bool Trusted(string manifest,string key) {
+    static bool Trusted(string manifest,string key,bool requireNewer=true) {
         string[] parts=manifest.Trim().Split(' ');
         Version version;
         if(parts.Length!=3 || !Version.TryParse(parts[0],out version) || version.Revision<0 ||
-            version<=new Version(Shared.Version) || parts[1].Length!=64) return false;
+            (requireNewer && version<=new Version(Shared.Version)) || parts[1].Length!=64) return false;
         try {
 
         using(var rsa=new RSACryptoServiceProvider()) {
@@ -30,26 +30,35 @@ static class Updates {
         using(var sha=SHA256.Create())
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","")==manifest.Trim().Split(' ')[1];
     }
-    public static async void Check(Form window) {
+    static Task<string> current;
+    static bool ready;
+    public static Task<string> Check(Form window) {
+        if(ready) return Task.FromResult("Update ready. Close DePDF to install it.");
+        if(current==null || current.IsCompleted) current=Download(window);
+        return current;
+    }
+    static async Task<string> Download(Form window) {
         try {
             string key=Build.UpdateKey;
-            if(key.Length==0) return;
+            if(key.Length==0) return "Updates unavailable.";
             string feed=Feed;
             if(Shared.Test!=null) {
                 ushort port;
-                if(!ushort.TryParse(Environment.GetEnvironmentVariable("DEPDF_TEST_PORT"),out port) || port<1024) return;
+                if(!ushort.TryParse(Environment.GetEnvironmentVariable("DEPDF_TEST_PORT"),out port) || port<1024) return "Test feed unavailable.";
                 feed="http://127.0.0.1:"+port+"/";
             }
             System.Net.ServicePointManager.SecurityProtocol=System.Net.SecurityProtocolType.Tls12;
             using(var http=new HttpClient(new HttpClientHandler{UseProxy=Shared.Test==null}) {MaxResponseContentBufferSize=160*1024*1024}) {
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("DePDF/"+Shared.Version);
                 string manifest=await http.GetStringAsync(feed+"desktop.txt");
-                if(!Trusted(manifest,key)) return;
+                if(!Trusted(manifest,key,false)) return "Could not verify the update information.";
+                if(new Version(manifest.Trim().Split(' ')[0])<=new Version(Shared.Version))
+                    return "DePDF is up to date.";
                 var bytes=await http.GetByteArrayAsync(feed+"DePDF-Setup.exe");
-                if(!await Task.Run(()=>Verify(manifest,bytes,key)) || window.IsDisposed) return;
+                if(!await Task.Run(()=>Verify(manifest,bytes,key)) || window.IsDisposed) return "Could not verify the installer.";
                 string path=Path.Combine(Shared.Data,"Update.exe");
                 await Task.Run(()=>File.WriteAllBytes(path,bytes));
-                if(window.IsDisposed) return;
+                if(window.IsDisposed) return "";
                 window.Text="DePDF — Update ready. Close to install.";
                 window.FormClosed+=delegate {
                     try {
@@ -60,6 +69,8 @@ static class Updates {
                     } catch { Shared.Error("Update could not start. Run Setup to upgrade."); }
                 };
             }
-        } catch { /* Offline, unsigned and malformed releases leave the installation alone. */ }
+            ready=true;
+            return "Update ready. Close DePDF to install it.";
+        } catch { return "Could not check or download updates. Check your connection and try again."; }
     }
 }

@@ -698,3 +698,37 @@ html.lite #boot-bar, html.lite .boot-eraser { transition: none; }
 
 /* Custom Text Removal starts like a single-line field and expands as text is entered. */
 #custom-text { min-height: 48px; height: 48px; resize: none; overflow-y: hidden; }
+
+.bpw-import { display: grid; gap: 6px; min-width: 0; }
+.bpw-import label { font-size: 14px; font-weight: 650; }
+.bpw-import .hint { margin: 0; }
+#bpw-import { width: 100%; resize: vertical; border: 1px dashed var(--muted); border-radius: 12px; background: var(--surface-2); color: var(--ink); padding: 10px; }
+#bpw-import:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+#bpw-report:empty { display: none; }
+
+@media (min-width: 960px) {
+  .app { max-width: 1560px; padding-inline: clamp(32px, 5vw, 80px); }
+  .top, .subbar, .home, .settings { max-width: none; }
+  .home {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+    gap: 32px 5vw;
+    min-height: calc(85dvh - 96px);
+    align-content: center;
+  }
+  .home-intro h2 { font-size: clamp(42px, 4.6vw, 74px); }
+  .home-intro > p:last-child { font-size: 16px; }
+  .home-note { grid-column: 1; }
+  .home .menu { grid-column: 2; grid-row: 1 / span 2; align-self: center; grid-template-columns: minmax(0, 1fr); }
+  .menu-btn, .menu-item { min-width: 0; }
+  .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+  .settings-intro, .reset-row { grid-column: 1 / -1; }
+  .settings [aria-labelledby="h-theme"] { grid-column: 2; grid-row: 2 / span 2; }
+  .batch-list { grid-template-columns: repeat(auto-fit, minmax(405px, 1fr)); }
+  .b-item { min-width: 0; }
+  #modal-bpw .sheet { width: min(90vw, 880px); }
+  .actions { max-width: min(90vw, 1100px); }
+}
+@media (min-width: 1220px) {
+  .home .menu { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .home .menu-item .menu-btn { min-height: 180px; }
+}

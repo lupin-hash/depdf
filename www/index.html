@@ -302,6 +302,12 @@ if (window.AndroidBridge) window.addEventListener("message", event => {
       <ol class="bpw-list" id="bpw-list"></ol>
       <div class="bpw-spare" id="bpw-spare"></div>
       <button class="btn ghost sm" id="bpw-add" type="button"><svg class="ic"><use href="#i-plus"/></svg><span>Add another password</span></button>
+      <div class="bpw-import">
+        <label for="bpw-import">Paste passwords by filename</label>
+        <p class="hint" id="bpw-format">Paste one PDF name and password per line. Separate them with a dash, period, colon, equals sign, comma, vertical bar or tab. Matching fields fill automatically.</p>
+        <textarea id="bpw-import" rows="2" aria-describedby="bpw-format" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div class="hint" id="bpw-report" role="status"></div>
+      </div>
       <label class="switch"><input type="checkbox" id="bpw-show"><span class="track"></span><span class="txt"><b>Show passwords</b></span></label>
     </div>
     <div class="bpw-bottom">

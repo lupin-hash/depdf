@@ -8,6 +8,20 @@ using System.Text.RegularExpressions;
 using Microsoft.Web.WebView2.Core;
 
 sealed partial class App {
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    void SetCaption(string hex) {
+        if(!Regex.IsMatch(hex,@"\A[0-9a-fA-F]{6}\z") || SystemInformation.HighContrast) return;
+        var color=System.Drawing.ColorTranslator.FromHtml("#"+hex);
+        int background=System.Drawing.ColorTranslator.ToWin32(color);
+        int dark=(299*color.R+587*color.G+114*color.B)<128000 ? 1 : 0;
+        int foreground=dark==1 ? 0xffffff : 0;
+        // Older Windows versions may only support immersive dark mode.
+        if(DwmSetWindowAttribute(Handle,20,ref dark,4)!=0)
+            DwmSetWindowAttribute(Handle,19,ref dark,4);
+        DwmSetWindowAttribute(Handle,35,ref background,4);
+        DwmSetWindowAttribute(Handle,36,ref foreground,4);
+    }
     string Pick() {
         if(Shared.Test!=null) return File.Exists(Path.Combine(Shared.Test,"cancel")) ? null :
             Directory.CreateDirectory(Path.Combine(Shared.Test,"exports")).FullName;
@@ -38,7 +52,16 @@ sealed partial class App {
         try {
             string path=new Uri(req.Uri).AbsolutePath;
             if(req.Headers.GetHeader("Origin")!=AppOrigin || view.CoreWebView2.Source!=AppOrigin+"/index.html") return;
-            if(req.Method=="OPTIONS") code=200; else if(path=="/desktop/pick") {
+            if(req.Method=="OPTIONS") code=200; else if(path.StartsWith("/desktop/caption/",StringComparison.Ordinal)) {
+                SetCaption(path.Substring("/desktop/caption/".Length));
+                code=200;
+            } else if(path=="/desktop/update") {
+                data=Encoding.UTF8.GetBytes(await Updates.Check(this));
+                code=200;
+            } else if(path=="/desktop/version") {
+                data=Encoding.UTF8.GetBytes(Shared.Version);
+                code=200;
+            } else if(path=="/desktop/pick") {
                 folder=Pick();
                 data=Encoding.UTF8.GetBytes(folder??"");
                 code=200;
@@ -77,6 +100,3 @@ sealed partial class App {
         }
     }
 }
-
-
-

@@ -1145,6 +1145,20 @@
     try { NATIVE.checkUpdate(); } catch (e) { updSetChecking(false); if (!silent) el.updStatus.textContent = "Couldn't check: " + e.message; }
   }
   function initUpdates() {
+    const desktop = window.depdfDesktop;
+    if (desktop?.checkUpdate) {
+      el.updCard.hidden = false;
+      desktop.version().then(v => el.appVer.textContent = "Version " + v).catch(() => {});
+      el.updStatus.textContent = "Verified updates download automatically and install when you close DePDF.";
+      el.updCheck.addEventListener("click", async () => {
+        updSetChecking(true);
+        el.updStatus.textContent = "Checking for updates…";
+        try { el.updStatus.textContent = await desktop.checkUpdate(); }
+        catch { el.updStatus.textContent = "Could not check for updates. Try again."; }
+        finally { updSetChecking(false); }
+      });
+      return;
+    }
     if (!NATIVE || typeof NATIVE.checkUpdate !== "function") return; // browser/PWA: no update UI
     el.updCard.hidden = false;
     try { el.appVer.textContent = "Version " + NATIVE.getVersion(); } catch (e) { /* ignore */ }
@@ -1249,13 +1263,14 @@
     renderAppearance(list);
   }
   function syncSystemBars() {
-    if (!NATIVE?.syncAppearance) return;
+    if (!NATIVE?.syncAppearance && !window.depdfDesktop?.caption) return;
     const bg = getComputedStyle(document.body).backgroundColor;
     const rgb = bg.match(/[\d.]+/g)?.slice(0, 3).map(Number);
     if (!rgb || rgb.length !== 3) return;
     const hex = "#" + rgb.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
     const luminance = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000;
-    NATIVE.syncAppearance(hex, luminance < 128);
+    window.depdfDesktop?.caption?.(hex);
+    NATIVE?.syncAppearance?.(hex, luminance < 128);
   }
   window.__syncSystemBars = syncSystemBars;
   function renderAppearance(list) {
@@ -2226,6 +2241,7 @@
       const st = document.createElement("small"); st.textContent = "Locked";
       main.append(nm, inp, st); li.append(num, th, main); list.append(li);
     });
+    $("#bpw-report").textContent = "";
     openModal("modal-bpw");
     setTimeout(() => $("#bpw-all").focus(), 120);
   }
@@ -2237,6 +2253,56 @@
     x.addEventListener("click", () => row.remove());
     row.append(plus, inp, x); $("#bpw-spare").append(row); inp.focus();
   }
+  // Match complete filenames before treating punctuation as a separator.
+  function matchPasswordList(text, names) {
+    const key = name => name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+    const unnumber = name => name.replace(/^\d+\\?[.)]\s*/, "");
+    const index = new Map();
+    names.forEach((name, i) => {
+      for (const alias of [name, unnumber(name)]) {
+        for (const value of [alias, alias.replace(/\.pdf$/i, "")]) {
+          const k = key(value);
+          if (k && index.get(k) !== i) index.set(k, index.has(k) ? null : i);
+        }
+      }
+    });
+    const matches = new Map();
+    let total = 0;
+    for (const raw of text.split(/\r\n?|\n/)) {
+      const line = raw.trimStart();
+      if (!line.trim()) continue;
+      total++;
+      let found;
+      for (const sep of line.matchAll(/[-–—.:=,|\t]/g)) {
+        const prefix = line.slice(0, sep.index).trim();
+        const id = [prefix, unnumber(prefix)].map(key).find(k => index.has(k));
+        if (id) found = { i: index.get(id), password: line.slice(sep.index + 1).trimStart() };
+      }
+      if (!found || found.i === null || !found.password) continue;
+      const { i, password } = found;
+      matches.set(i, matches.has(i) ? null : password);
+    }
+    return { matches, total };
+  }
+  const pasteBox = $("#bpw-import");
+  pasteBox.addEventListener("input", () => {
+    const text = pasteBox.value;
+    pasteBox.value = "";
+    if ($("#bpw-ok").disabled) return;
+    const rows = $$("#bpw-list .bpw-row").filter(row => !row.querySelector("input").disabled);
+    const { matches, total } = matchPasswordList(text, rows.map(row => row.querySelector(".bpw-main span").textContent));
+    let filled = 0;
+    for (const [i, password] of matches) {
+      if (!password) continue;
+      rows[i].querySelector("input").value = password;
+      const status = rows[i].querySelector("small");
+      status.className = "";
+      status.textContent = "Password filled";
+      filled++;
+    }
+    $("#bpw-report").textContent = filled + " of " + rows.length + " PDFs filled." +
+      (total > filled ? " Skipped " + (total - filled) + " unmatched, incomplete or duplicate lines." : "");
+  });
   $("#bpw-add").addEventListener("click", addSpareSlot);
   $("#bpw-show").addEventListener("change", (e) => { $$("#modal-bpw input[type=password], #modal-bpw input[type=text]").forEach((i) => { if (i.id !== "bpw-show") i.type = e.target.checked ? "text" : "password"; }); });
   $("#bpw-ok").addEventListener("click", async () => {

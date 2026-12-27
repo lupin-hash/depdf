@@ -5,8 +5,10 @@ if (location.origin === "https://depdf.invalid" && top === self) {
     return res.text();
   }
   window.depdfDesktop = Object.freeze({
+    caption: hex => post("caption/" + hex.slice(1)).catch(() => {}),
+    version: () => post("version"),
+    checkUpdate: () => post("update"),
     pick: () => post("pick").catch(() => null),
     save: (blob, name) => post("save", blob, {"X-Name":encodeURIComponent(name)})
   });
 }
-

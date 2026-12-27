@@ -116,7 +116,7 @@ sealed partial class App : Form {
             web.WebResourceRequested+=Request;
             await web.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(Path.Combine(root,@"windows\bridge.js")));
             if(!closing) web.Navigate(AppOrigin+"/index.html");
-            if(File.Exists(Path.Combine(root,"installed.txt"))) Updates.Check(this);
+            if(File.Exists(Path.Combine(root,"installed.txt"))) await Updates.Check(this);
         } catch(Exception ex) {
             if(!closing) { Shared.Error("Unable to open DePDF. Repair Microsoft Edge WebView2 or rerun Setup.\n"+ex.Message); Close(); }
         }
@@ -137,5 +137,3 @@ sealed partial class App : Form {
         base.OnFormClosing(e);
     }
 }
-
-
