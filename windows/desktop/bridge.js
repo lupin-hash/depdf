@@ -8,6 +8,9 @@ if (location.origin === "https://depdf.invalid" && top === self) {
     caption: hex => post("caption/" + hex.slice(1)).catch(() => {}),
     version: () => post("version"),
     checkUpdate: () => post("update"),
+    downloadUpdate: version => post("download/" + version),
+    updateProgress: () => post("progress"),
+    installUpdate: () => post("install"),
     pick: () => post("pick").catch(() => null),
     save: (blob, name) => post("save", blob, {"X-Name":encodeURIComponent(name)})
   });

@@ -32,6 +32,7 @@ function launch(args){
   return spawn(exe,args,{env,stdio:"ignore"});
 }
 async function start(args=[]){
+  fs.rmSync(path.join(home,"exit-test"),{force:true});
   browser=await connect(env,()=>app=launch(args));
   page=await wait(()=>browser.contexts()[0].pages()[0]);
   page.setDefaultTimeout(30000);
@@ -43,6 +44,7 @@ async function start(args=[]){
   assert.equal(mode,args.length?"wasm":"windows");
 }
 async function close(){
+  fs.writeFileSync(path.join(home,"exit-test"),"");
   if(browser) await browser.close();
   if(app && app.exitCode===null){
     execFileSync("powershell.exe",["-NoProfile","-Command","(Get-Process -Id "+app.pid+").CloseMainWindow()"]);

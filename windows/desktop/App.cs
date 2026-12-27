@@ -27,7 +27,45 @@ sealed partial class App : Form {
     [DllImport("kernel32")] static extern bool AssignProcessToJobObject(IntPtr handle,IntPtr process);
     [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("shell32")] static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
-    [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr handle);
+    readonly NotifyIcon tray=new NotifyIcon();
+    readonly ContextMenuStrip trayMenu=new ContextMenuStrip();
+    readonly EventWaitHandle restore=new EventWaitHandle(false,EventResetMode.AutoReset,Shared.Id+".Show");
+    RegisteredWaitHandle listener;
+    bool exiting, explained;
+    void RestoreWindow() {
+        if(closing) return;
+        Show();
+        if(WindowState==FormWindowState.Minimized) WindowState=FormWindowState.Normal;
+        Activate();
+        view.Focus();
+    }
+    void ExitDesktop() {
+        exiting=true;
+        Close();
+        exiting=false;
+    }
+    void SetupTray() {
+        tray.Icon=Icon;
+        tray.Text="DePDF";
+        trayMenu.Items.Add("Open DePDF",null,(s,e)=>RestoreWindow());
+        trayMenu.Items.Add("Exit DePDF",null,(s,e)=>ExitDesktop());
+        trayMenu.Opening+=(s,e)=>trayMenu.Items[1].Text=Updates.Ready ? "Exit and install update" : "Exit DePDF";
+        tray.ContextMenuStrip=trayMenu;
+        tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left) RestoreWindow();};
+        tray.Visible=true;
+        listener=ThreadPool.RegisterWaitForSingleObject(restore,(state,timeout)=>{
+            try { BeginInvoke(new Action(RestoreWindow)); }
+            catch(InvalidOperationException) { /* Window already closed. */ }
+        },null,Timeout.Infinite,false);
+    }
+    protected override void OnFormClosed(FormClosedEventArgs e) {
+        if(listener!=null) listener.Unregister(null);
+        restore.Dispose();
+        tray.Visible=false;
+        tray.Dispose();
+        trayMenu.Dispose();
+        base.OnFormClosed(e);
+    }
 
     [STAThread] static void Main() {
         Shared.Init();
@@ -35,8 +73,8 @@ sealed partial class App : Form {
         bool first;
         using(var gate=new Mutex(true,Shared.Id,out first)) {
             if (!first) {
-                foreach(var p in Process.GetProcessesByName("DePDF"))
-                    if (p.MainWindowHandle!=IntPtr.Zero) SetForegroundWindow(p.MainWindowHandle);
+                using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,Shared.Id+".Show"))
+                    signal.Set();
                 return;
             }
             try { using(var app=new App()) Application.Run(app); }
@@ -109,16 +147,16 @@ sealed partial class App : Form {
             web.PermissionRequested+=(s,e)=>e.State=CoreWebView2PermissionState.Deny;
             web.DownloadStarting+=(s,e)=>e.Cancel=true;
             web.ProcessFailed+=(s,e)=>{ if(!closing && (e.ProcessFailedKind==CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited)) {
-                Shared.Error("The viewer stopped. Restart DePDF and reopen your original."); Close();
+                Shared.Error("The viewer stopped. Restart DePDF and reopen your original."); ExitDesktop();
             }};
             web.SetVirtualHostNameToFolderMapping("depdf.invalid",Path.Combine(root,"www"),CoreWebView2HostResourceAccessKind.Deny);
             web.AddWebResourceRequestedFilter("https://api.depdf.invalid/*",CoreWebView2WebResourceContext.All,CoreWebView2WebResourceRequestSourceKinds.Document);
             web.WebResourceRequested+=Request;
             await web.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(Path.Combine(root,@"windows\bridge.js")));
-            if(!closing) web.Navigate(AppOrigin+"/index.html");
-            if(File.Exists(Path.Combine(root,"installed.txt"))) await Updates.Check(this);
+            if(!closing) { SetupTray(); web.Navigate(AppOrigin+"/index.html"); }
+
         } catch(Exception ex) {
-            if(!closing) { Shared.Error("Unable to open DePDF. Repair Microsoft Edge WebView2 or rerun Setup.\n"+ex.Message); Close(); }
+            if(!closing) { Shared.Error("Unable to open DePDF. Repair Microsoft Edge WebView2 or rerun Setup.\n"+ex.Message); ExitDesktop(); }
         }
     }
     void Stop() {
@@ -130,6 +168,17 @@ sealed partial class App : Form {
         if(job!=IntPtr.Zero) { CloseHandle(job); job=IntPtr.Zero; }
     }
     protected override void OnFormClosing(FormClosingEventArgs e) {
+        if(e.CloseReason==CloseReason.UserClosing && !exiting && tray.Visible &&
+           !(Shared.Test!=null && File.Exists(Path.Combine(Shared.Test,"exit-test")))) {
+            e.Cancel=true;
+            Hide();
+            if(!explained) {
+                explained=true;
+                tray.ShowBalloonTip(4000,"DePDF is still running",
+                    "PDF jobs continue in the background. Click the tray icon to reopen or right-click to exit.",ToolTipIcon.Info);
+            }
+            return;
+        }
         if(saving) { e.Cancel=true; Text="DePDF — Finishing export. Close again when complete."; return; }
         closing=true;
         client.Dispose();

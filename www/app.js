@@ -1147,16 +1147,91 @@
   function initUpdates() {
     const desktop = window.depdfDesktop;
     if (desktop?.checkUpdate) {
+      const dialog = $("#desktop-update"), detail = el.updTop.querySelector("small");
+      let version = "", prompted = "", ready = false, downloading = false, pending = false;
       el.updCard.hidden = false;
       desktop.version().then(v => el.appVer.textContent = "Version " + v).catch(() => {});
-      el.updStatus.textContent = "Verified updates download automatically and install when you close DePDF.";
-      el.updCheck.addEventListener("click", async () => {
+      el.updStatus.textContent = "DePDF checks automatically and asks before downloading.";
+      function offer() {
+        if (!pending || !state.ready || state.busy || document.hidden || $(".modal:not([hidden])") || dialog.open) return;
+        if (nav.view !== "home" && nav.view !== "settings") return;
+        pending = false;
+        prompted = version;
+        $("#du-details").textContent = "DePDF " + version + " is available. You can keep working while it downloads. Exit DePDF to finish installing.";
+        dialog.showModal();
+      }
+      function showAction(title, note) {
+        el.updGet.hidden = el.updTop.hidden = false;
+        el.updGetLabel.textContent = el.updTopTitle.textContent = title;
+        detail.textContent = el.updStatus.textContent = note;
+      }
+      function result(message, manual) {
+        if (message.startsWith("available ")) {
+          version = message.slice(10);
+          showAction("Update now", "DePDF " + version + " is available.");
+          pending = manual || prompted !== version;
+          offer();
+        } else if (message === "ready") {
+          ready = true;
+          pending = false;
+          showAction("Exit and install", "Update ready. Save your work before exiting.");
+          toast("Update ready. Exit DePDF to install it.");
+        } else {
+          if (message === "DePDF is up to date.") {
+            pending = false;
+            version = "";
+            updClearAvailable();
+          } else if (downloading) showAction("Retry update", message);
+          el.updStatus.textContent = message;
+        }
+      }
+      async function check(manual = false) {
+        if (upd.checking || downloading || ready || dialog.open) return;
         updSetChecking(true);
+        el.updGet.disabled = el.updTop.disabled = true;
         el.updStatus.textContent = "Checking for updates…";
-        try { el.updStatus.textContent = await desktop.checkUpdate(); }
+        try { result(await desktop.checkUpdate(), manual); }
         catch { el.updStatus.textContent = "Could not check for updates. Try again."; }
-        finally { updSetChecking(false); }
-      });
+        finally {
+          updSetChecking(false);
+          el.updGet.disabled = el.updTop.disabled = false;
+        }
+      }
+      async function accept() {
+        if (state.busy || downloading || upd.checking) return;
+        if (ready) {
+          try { await desktop.installUpdate(); }
+          catch { toast("Could not exit. Try again after saving.", true); }
+          return;
+        }
+        if (!version) return;
+        pending = false;
+        downloading = true;
+        el.updCheck.disabled = el.updGet.disabled = el.updTop.disabled = true;
+        showAction("Updating DePDF", "Starting download…");
+        const timer = setInterval(async () => {
+          const progress = await desktop.updateProgress().catch(() => "");
+          if (downloading && progress) detail.textContent = el.updStatus.textContent = progress;
+        }, 1000);
+        try { result(await desktop.downloadUpdate(version), true); }
+        catch { showAction("Retry update", "Download interrupted. Try again."); }
+        finally {
+          clearInterval(timer);
+          downloading = false;
+          el.updCheck.disabled = ready;
+          el.updGet.disabled = el.updTop.disabled = false;
+        }
+      }
+      $("#du-later").onclick = () => { dialog.close(); el.updTop.focus(); };
+      $("#du-now").onclick = () => { dialog.close(); accept(); };
+      el.updCheck.onclick = () => check(true);
+      el.updTop.onclick = el.updGet.onclick = accept;
+      document.addEventListener("visibilitychange", offer);
+      document.addEventListener("modalclose", () => setTimeout(offer, 0), true);
+      new MutationObserver(offer).observe(el.app, { attributes: true, attributeFilter: ["data-view", "hidden"] });
+      window.addEventListener("online", () => check());
+      setInterval(() => check(), 4 * 60 * 60 * 1000);
+      check();
       return;
     }
     if (!NATIVE || typeof NATIVE.checkUpdate !== "function") return; // browser/PWA: no update UI

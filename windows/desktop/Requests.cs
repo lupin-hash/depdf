@@ -56,8 +56,18 @@ sealed partial class App {
                 SetCaption(path.Substring("/desktop/caption/".Length));
                 code=200;
             } else if(path=="/desktop/update") {
-                data=Encoding.UTF8.GetBytes(await Updates.Check(this));
+                data=Encoding.UTF8.GetBytes(Shared.Test!=null || File.Exists(Path.Combine(root,"installed.txt"))
+                    ? await Updates.Check(this) : "Run Setup to enable automatic updates.");
                 code=200;
+            } else if(Regex.IsMatch(path,@"^/desktop/download/[0-9.]+$")) {
+                data=Encoding.UTF8.GetBytes(await Updates.Check(this,path.Substring("/desktop/download/".Length)));
+                code=200;
+            } else if(path=="/desktop/progress") {
+                data=Encoding.UTF8.GetBytes(Updates.Progress??"");
+                code=200;
+            } else if(path=="/desktop/install" && Updates.Ready && !saving) {
+                code=200;
+                BeginInvoke(new Action(ExitDesktop));
             } else if(path=="/desktop/version") {
                 data=Encoding.UTF8.GetBytes(Shared.Version);
                 code=200;

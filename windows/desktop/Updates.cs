@@ -13,7 +13,7 @@ static class Updates {
         string[] parts=manifest.Trim().Split(' ');
         Version version;
         if(parts.Length!=3 || !Version.TryParse(parts[0],out version) || version.Revision<0 ||
-            (requireNewer && version<=new Version(Shared.Version)) || parts[1].Length!=64) return false;
+            (requireNewer && version<=new Version(Shared.Version)) || parts[1].Length!=64 || !System.Text.RegularExpressions.Regex.IsMatch(parts[1],@"\A[A-F0-9]{64}\z")) return false;
         try {
 
         using(var rsa=new RSACryptoServiceProvider()) {
@@ -31,13 +31,69 @@ static class Updates {
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","")==manifest.Trim().Split(' ')[1];
     }
     static Task<string> current;
-    static bool ready;
-    public static Task<string> Check(Form window) {
-        if(ready) return Task.FromResult("Update ready. Close DePDF to install it.");
-        if(current==null || current.IsCompleted) current=Download(window);
+    public static bool Ready { get; private set; }
+    public static string Progress { get; private set; }
+    public static Task<string> Check(Form window,string requestedVersion=null) {
+        if(Ready) return Task.FromResult("ready");
+        if(current==null || current.IsCompleted) current=Download(window,requestedVersion);
         return current;
     }
-    static async Task<string> Download(Form window) {
+    const int Limit=160*1024*1024;
+    static void Status(Form window,string message) {
+        Progress=message;
+        if(!window.IsDisposed && (window.Text=="DePDF" || window.Text.StartsWith("DePDF — Update ")))
+            window.Text="DePDF — Update "+message;
+    }
+
+    // Keep partial bytes across launches. Only a verified file may become Update.exe.
+    static async Task Fetch(Form window,HttpClient http,string url,string partial) {
+        long offset=File.Exists(partial) ? new FileInfo(partial).Length : 0;
+        if(offset>=Limit) offset=0;
+        using(var request=new HttpRequestMessage(HttpMethod.Get,url)) {
+            if(offset>0) request.Headers.Range=new System.Net.Http.Headers.RangeHeaderValue(offset,null);
+            using(var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead)) {
+                if((int)response.StatusCode==416) {
+                    File.Delete(partial);
+                    throw new IOException();
+                }
+                response.EnsureSuccessStatusCode();
+                long? total=response.Content.Headers.ContentLength;
+                if((int)response.StatusCode==206) {
+                    var range=response.Content.Headers.ContentRange;
+                    if(range==null || range.From!=offset || !range.Length.HasValue) throw new IOException();
+                    total=range.Length;
+                } else offset=0; // Server ignored Range. Start a fresh file.
+                if(total>Limit) throw new InvalidDataException();
+                using(var stream=await response.Content.ReadAsStreamAsync())
+                using(var file=new FileStream(partial,offset==0?FileMode.Create:FileMode.Append,FileAccess.Write,FileShare.Read,65536,true))
+                using(var idle=new System.Threading.Timer(_=>response.Dispose(),null,-1,-1)) {
+                    byte[] buffer=new byte[65536];
+                    long last=-1;
+                    for(;;) {
+                        // Limit stalls, not total download time.
+                        idle.Change(60000,-1);
+                        int count=await stream.ReadAsync(buffer,0,buffer.Length);
+                        idle.Change(-1,-1);
+                        if(count==0) break;
+                        if(file.Position+count>Limit) throw new InvalidDataException();
+                        await file.WriteAsync(buffer,0,count);
+                        long value=total>0 ? file.Position*100/total.Value : file.Position/1048576;
+                        if(value!=last) {
+                            Status(window,"downloading "+value+(total>0 ? "%" : " MB"));
+                            last=value;
+                        }
+                    }
+                    if(total.HasValue && file.Position!=total.Value) throw new IOException();
+                }
+            }
+        }
+    }
+    static async Task<bool> ValidFile(string path,string manifest,string key) {
+        return await Task.Run(()=>File.Exists(path) && new FileInfo(path).Length<=Limit &&
+            Verify(manifest,File.ReadAllBytes(path),key));
+    }
+    static async Task<string> Download(Form window,string requestedVersion) {
+        bool downloading=false;
         try {
             string key=Build.UpdateKey;
             if(key.Length==0) return "Updates unavailable.";
@@ -54,12 +110,37 @@ static class Updates {
                 if(!Trusted(manifest,key,false)) return "Could not verify the update information.";
                 if(new Version(manifest.Trim().Split(' ')[0])<=new Version(Shared.Version))
                     return "DePDF is up to date.";
-                var bytes=await http.GetByteArrayAsync(feed+"DePDF-Setup.exe");
-                if(!await Task.Run(()=>Verify(manifest,bytes,key)) || window.IsDisposed) return "Could not verify the installer.";
+                string version=manifest.Trim().Split(' ')[0];
+                // Never download a different release from the one the user accepted.
+                if(requestedVersion!=version) return "available "+version;
+                Progress="Starting download…";
+                downloading=true;
                 string path=Path.Combine(Shared.Data,"Update.exe");
-                await Task.Run(()=>File.WriteAllBytes(path,bytes));
+                string digest=manifest.Trim().Split(' ')[1];
+                string partial=Path.Combine(Shared.Data,"Update-"+digest+".part");
+                if(!await ValidFile(path,manifest,key)) {
+                    if(!await ValidFile(partial,manifest,key)) {
+                        for(int attempt=0;attempt<3;attempt++) {
+                            try {
+                                await Fetch(window,http,feed+"DePDF-Setup.exe",partial);
+                                break;
+                            } catch(Exception) {
+                                if(attempt==2 || window.IsDisposed) throw;
+                                Status(window,"interrupted. Retrying…");
+                            }
+                            await Task.Delay(2000*(attempt+1));
+                        }
+                        if(!await ValidFile(partial,manifest,key)) {
+                            File.Delete(partial);
+                            Status(window,"could not be verified. Retry in settings.");
+                            return "Could not verify the installer.";
+                        }
+                    }
+                    if(File.Exists(path)) File.Replace(partial,path,null);
+                    else File.Move(partial,path);
+                }
                 if(window.IsDisposed) return "";
-                window.Text="DePDF — Update ready. Close to install.";
+                Status(window,"ready. Exit to install.");
                 window.FormClosed+=delegate {
                     try {
                         using(var file=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read))
@@ -69,8 +150,11 @@ static class Updates {
                     } catch { Shared.Error("Update could not start. Run Setup to upgrade."); }
                 };
             }
-            ready=true;
-            return "Update ready. Close DePDF to install it.";
-        } catch { return "Could not check or download updates. Check your connection and try again."; }
+            Ready=true;
+            return "ready";
+        } catch {
+            if(downloading) Status(window,"paused. Retry in settings or reopen DePDF.");
+            return "Could not finish the update. Check your connection and free space, then retry.";
+        }
     }
 }

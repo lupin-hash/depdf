@@ -446,6 +446,18 @@ if (window.AndroidBridge) window.addEventListener("message", event => {
   </div>
 </div>
 
+<dialog id="desktop-update" aria-labelledby="du-title" aria-describedby="du-details">
+  <div class="modal-card">
+    <span class="du-icon"><svg class="ic"><use href="#i-download"/></svg></span>
+    <h2 id="du-title">An update is available</h2>
+    <p id="du-details"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="du-later" type="button" autofocus>Later</button>
+      <button class="btn primary" id="du-now" type="button">Update now</button>
+    </div>
+  </div>
+</dialog>
+
 <div class="modal" id="modal-disclaimer" role="dialog" aria-modal="true" aria-labelledby="md-title" hidden>
   <div class="modal-card">
     <p class="eyebrow">BEFORE YOU EDIT</p>

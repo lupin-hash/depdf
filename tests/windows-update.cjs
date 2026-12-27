@@ -15,6 +15,7 @@ delete env.JAVA_HOME; delete env.ANDROID_HOME; delete env.DEPDF_PYTHON;
 env.PATH = process.env.SystemRoot+"\\System32;"+process.env.SystemRoot;
 const bytes=fs.readFileSync("dist/DePDF-Setup.exe"), manifest=fs.readFileSync("dist/desktop.txt","utf8");
 const version=manifest.split(" ")[0];
+let resumed=false, retried=false;
 let mode="invalid", downloads=0, checks=0, proc, browser;
 const server=http.createServer((req,res)=>{
   if(req.url==="/desktop.txt"){
@@ -22,7 +23,20 @@ const server=http.createServer((req,res)=>{
     res.end(mode==="invalid"?manifest.slice(0,-8)+"tampered":manifest);
   } else if(req.url==="/DePDF-Setup.exe"){
     downloads++;
-    res.end(mode==="corrupt"?Buffer.from("corrupt installer"):bytes);
+    if(mode==="corrupt") return res.end(Buffer.from("corrupt installer"));
+    if(mode==="interrupt"){
+      res.writeHead(200,{"Content-Length":bytes.length});
+      res.write(bytes.subarray(0,1048576));
+      return; // Simulate closing the app during a download.
+    }
+    const start=Number(req.headers.range?.match(/^bytes=(\d+)-$/)?.[1]);
+    if(start===1048576){
+      resumed=true;
+      if(!retried){retried=true;res.writeHead(503);return res.end();}
+      res.writeHead(206,{"Content-Range":"bytes "+start+"-"+(bytes.length-1)+"/"+bytes.length});
+      return res.end(bytes.subarray(start));
+    }
+    res.end(bytes);
   } else res.writeHead(404).end();
 });
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -36,6 +50,7 @@ function installedVersion(){
   return ps("[Reflection.AssemblyName]::GetAssemblyName('"+app.replaceAll("'","''")+"').Version.ToString()");
 }
 async function launch(){
+  fs.rmSync(path.join(home,"exit-test"),{force:true});
   browser=await connect(env,()=>proc=spawn(app,[],{env,stdio:"ignore"}));
   await wait(()=>browser.contexts()[0]?.pages().length);
   const page=browser.contexts()[0].pages()[0];
@@ -43,8 +58,11 @@ async function launch(){
   const engine=await page.locator("html").getAttribute("data-engine");
   assert.ok(["windows","wasm"].includes(engine));
   console.log("App ready",engine);
+  if(await page.isVisible("#md-ok")) await page.evaluate(()=>{let b=document.querySelector("#md-ok");b.disabled=false;b.click()});
+  return page;
 }
 async function close(){
+  fs.writeFileSync(path.join(home,"exit-test"),"");
   if(browser) {await browser.close();browser=null}
   if(proc && proc.exitCode===null){
     ps("if(!(Get-Process -Id "+proc.pid+").CloseMainWindow()){exit 1}");
@@ -62,11 +80,31 @@ async function main(){
   await launch();await wait(()=>checks===1); await delay(800);
   assert.equal(downloads,0);await close();
   console.log("Invalid signature rejected before download");
-  mode="corrupt";await launch();await wait(()=>downloads===1);await delay(800);await close();
+  mode="corrupt";
+  const prompt=await launch();
+  await prompt.click("#du-later");
+  await prompt.waitForSelector("#upd-top");
+  assert.equal(downloads,0);
+  assert.ok(await prompt.evaluate(()=>{
+    const rect=id=>document.querySelector(id).getBoundingClientRect();
+    const top=rect("#upd-top");
+    return top.top>=rect("#m-settings").bottom && Math.abs(top.width-rect(".menu").width)<2;
+  }));
+  console.log("Later deferred download and displayed full-width update action");
+  await prompt.click("#upd-top");await wait(()=>downloads===1);await delay(800);await close();
   assert.ok(!fs.existsSync(staged));assert.equal(installedVersion(),initial);
   console.log("Corrupt download rejected");
-  mode="valid";await launch();await wait(()=>fs.existsSync(staged)&&fs.statSync(staged).size===bytes.length);
-  assert.equal(installedVersion(),initial);
+  mode="interrupt";await (await launch()).click("#du-now");
+  const partial=path.join(profile,"Update-"+manifest.split(" ")[1]+".part");
+  await wait(()=>fs.existsSync(partial)&&fs.statSync(partial).size===1048576);
+  await close();
+  assert.ok(!fs.existsSync(staged));
+  console.log("Partial download retained without installation");
+  mode="valid";const valid=await launch();await valid.click("#du-now");await wait(()=>fs.existsSync(staged)&&fs.statSync(staged).size===bytes.length);
+  assert.ok(resumed && retried); assert.equal(installedVersion(),initial);
+  await valid.waitForFunction(()=>document.querySelector("#upd-top-title").textContent==="Exit and install");
+  await valid.click("#upd-top").catch(e=>{if(!valid.isClosed())throw e;});
+  await wait(()=>proc.exitCode!==null);
   await close();
   const reg="HKCU:\\Software\\DePDFTests\\DePDF.Test."+path.basename(home);
   await wait(()=>ps("(Get-ItemProperty -LiteralPath '"+reg+"' -Name DisplayVersion).DisplayVersion")===version,300000);
