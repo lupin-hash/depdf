@@ -32,10 +32,11 @@ jobs:
       - name: Launch disposable emulator and verify debug WebView
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           image='system-images;android-36;google_apis;x86_64'
           sdkmanager "${image}" emulator
-          echo no | avdmanager create avd -n depdf --package "${image}"
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          avdmanager create avd -n depdf --package "${image}" <<< no
+          adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd depdf -port 5582 -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader >build/emulator.log 2>&1 &
           trap 'adb -s emulator-5582 emu kill || true' EXIT
           export ANDROID_SERIAL=emulator-5582
