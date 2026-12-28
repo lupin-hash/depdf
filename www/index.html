@@ -73,10 +73,7 @@ if (window.AndroidBridge) window.addEventListener("message", event => {
 
 <div class="app" id="app" hidden>
   <header class="top">
-    <div class="titles">
-      <h1>DePDF</h1>
-      <p>YOUR PDF WORKSPACE</p>
-    </div>
+    <div class="titles"><svg viewBox="0 0 36 36"><path fill="#00695e" d="M2 3H17A15 15 0 0 1 17 33H2V24H17A6 6 0 0 0 17 12H2Z"/><path fill="#fa794e" d="M2 15H16L9 21H2Z"/></svg><h1>DePDF</h1></div>
     <span class="pill" id="pill" title="All processing happens on this device"><svg class="ic"><use href="#i-shield"/></svg><span id="pill-text">On&#8209;device</span></span>
   </header>
 
@@ -86,24 +83,30 @@ if (window.AndroidBridge) window.addEventListener("message", event => {
   </div>
 
   <section id="view-home" class="home" aria-labelledby="home-title">
-    <div class="home-intro">
-      <p class="eyebrow">ORGANIZE · EXTRACT · REFINE</p>
-      <h2 id="home-title">Your PDFs.<br><span>Just what matters.</span></h2>
-      <p>Turn long documents into clear, organized content.<br>All on your device.</p>
-    </div>
-    <nav class="menu" aria-label="Main menu">
-      <div class="menu-item" id="m-upload-item">
-        <button class="menu-btn" id="m-upload" type="button"><span class="mi"><svg class="ic"><use href="#i-upload"/></svg></span><span class="mt"><b id="m-upload-title">Open a PDF</b><small id="m-upload-sub">Review, organize or unlock</small></span><svg class="ic go"><use href="#i-chevron"/></svg></button>
+    <div class="welcome">
+      <div class="welcome-copy">
+        <h2 id="home-title">Your PDFs.<br><em>Just what matters.</em></h2>
+        <p>Review, organize and clean up PDFs <br>without uploading your files.</p>
+        <div class="launch" id="m-upload-item">
+        <button class="launch-button" id="m-upload" type="button"><span class="mi"><svg class="ic"><use href="#i-upload"/></svg></span><span class="mt"><b id="m-upload-title">Open a PDF</b><small id="m-upload-sub"></small></span></button>
         <div class="menu-actions" id="m-upload-actions" hidden>
           <button type="button" id="m-replace"><svg class="ic"><use href="#i-reset"/></svg><span>Replace PDF</span></button>
           <button type="button" id="m-delete" class="danger"><svg class="ic"><use href="#i-trash"/></svg><span>Delete</span></button>
         </div>
       </div>
-      <button class="menu-btn" id="m-batch" type="button"><span class="mi"><svg class="ic"><use href="#i-layers"/></svg></span><span class="mt"><b>Work in batches</b><small id="m-batch-sub">One workflow. Multiple PDFs.</small></span><svg class="ic go"><use href="#i-chevron"/></svg></button>
-      <button class="menu-btn" id="m-settings" type="button"><span class="mi"><svg class="ic"><use href="#i-sliders"/></svg></span><span class="mt"><b>Make it yours</b><small>Appearance, updates &amp; about</small></span><svg class="ic go"><use href="#i-chevron"/></svg></button>
+      </div>
+      <div class="scenery" aria-hidden="true">
+        <svg class="plane" viewBox="0 0 750 450"><path d="M140 295C325 290 381 123 307 145S343 285 488 126" stroke="#20645e" stroke-width="2" stroke-dasharray="7 8" fill="none"/>
+<g transform="translate(440 66) rotate(-10 80 50)"><path d="M0 21L165 0 61 54Z" fill="#fff" stroke="#bbc7b8"/><path d="M61 54L165 0 67 99Z" fill="#578780"/><path d="M67 99L84 66 165 0Z" fill="#174940"/><path d="M74 61L165 0 115 107Z" fill="#fffef8" stroke="#b6c3b8"/></g>
+        </svg>
+      </div>
+    </div>
+    <nav class="menu" aria-label="Main menu">
+      <button class="menu-btn" id="m-batch" type="button"><span class="mi"><svg class="ic"><use href="#i-layers"/></svg></span><span class="mt"><b>Work in batches</b><small id="m-batch-sub">Edit several PDFs at once</small></span><svg class="ic go"><use href="#i-chevron"/></svg></button>
+      <button class="menu-btn" id="m-settings" type="button"><span class="mi"><svg class="ic"><use href="#i-sliders"/></svg></span><span class="mt"><b>Settings</b><small>Appearance, updates and about</small></span><svg class="ic go"><use href="#i-chevron"/></svg></button>
       <button class="menu-btn" id="upd-top" type="button" hidden><span class="mi"><svg class="ic"><use href="#i-download"/></svg></span><span class="mt"><b id="upd-top-title">Update available</b><small>Download the latest version</small></span><svg class="ic go"><use href="#i-chevron"/></svg></button>
     </nav>
-    <div class="home-note"><svg class="ic"><use href="#i-shield"/></svg><p><strong>Your files stay yours.</strong><span>PDF processing happens on this device.</span></p></div>
+    <div class="home-note"><svg class="ic"><use href="#i-lock"/></svg>All processing happens on this device.</div>
   </section>
 
   <section id="view-upload" hidden>
@@ -114,11 +117,15 @@ if (window.AndroidBridge) window.addEventListener("message", event => {
         <div class="vtop">
           <button class="icon-btn" id="viewer-back" type="button" aria-label="Back"><svg class="ic" style="transform:rotate(90deg)"><use href="#i-chevron"/></svg></button>
           <div class="vt"><b id="vt-name">PDF</b><small id="pg-label" aria-live="polite">Page 1</small></div>
+        </div>
+        <div class="view-tools">
           <div class="seg" id="seg-src" role="tablist" aria-label="Preview source">
             <button type="button" role="tab" data-src="orig" aria-selected="true">Original</button>
             <button type="button" role="tab" data-src="clean" aria-selected="false" disabled>Cleaned</button>
           </div>
+          <div class="view-zoom"><button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="zoom-fit" title="Fit page">100%</button><button type="button" id="zoom-in" aria-label="Zoom in">+</button></div>
         </div>
+        <aside id="page-rail" aria-label="Pages"><b>Pages</b><div id="thumbs"></div></aside>
         <div class="stage" id="stage">
           <div class="zoomwrap" id="zoomwrap"><div class="pagebox" id="pagebox">
             <img id="prev-img" alt="Page preview" draggable="false" hidden>
@@ -133,6 +140,24 @@ if (window.AndroidBridge) window.addEventListener("message", event => {
           <div class="stage-msg" id="stage-msg"></div>
           <button class="vnav prev" id="pg-prev" type="button" title="Previous page" aria-label="Previous page" disabled><svg class="ic" style="transform:rotate(90deg)"><use href="#i-chevron"/></svg></button>
           <button class="vnav next" id="pg-next" type="button" title="Next page" aria-label="Next page" disabled><svg class="ic" style="transform:rotate(-90deg)"><use href="#i-chevron"/></svg></button>
+        </div>
+        <div class="viewer-panel">
+          <button type="button" id="show-options"><svg class="ic"><use href="#i-sliders"/></svg>Cleaning options<svg class="ic"><use href="#i-chevron"/></svg></button>
+          <div class="viewer-controls">
+            <p>Choose what to remove from your copy.</p>
+            <h3>Document elements</h3>
+            <label>Hidden text<input type="checkbox" data-option="opt-hidden"></label>
+            <label>Annotations<input type="checkbox" data-option="opt-annots"></label>
+            <label>Hyperlinks<input type="checkbox" data-option="opt-links"></label>
+            <p>Metadata, attachments and scripts are always removed.</p>
+            <h3>Page content</h3>
+            <button type="button" data-tool="o-wm">Watermarks</button>
+            <button type="button" data-tool="o-hf">Headers and footers</button>
+            <button type="button" data-tool="draw-btn">Custom areas</button>
+            <button type="button" data-tool="o-text">Header and footer text</button>
+            <button type="button" data-tool="o-unlock">Unlock PDF</button>
+          </div>
+          <button type="button" id="quick-analyze" class="btn primary"><svg class="ic"><use href="#i-search"/></svg>Analyze PDF</button>
         </div>
         <div class="sel-bar" id="selbar" hidden role="toolbar" aria-label="Text selection">
           <button id="sel-copy" type="button">Copy</button><button id="sel-line" type="button">Line</button><button id="sel-all" type="button">All</button><button id="sel-done" type="button">Done</button>
@@ -177,6 +202,8 @@ if (window.AndroidBridge) window.addEventListener("message", event => {
       <section class="card" aria-labelledby="h-theme">
         <div class="card-head"><h2 id="h-theme">Appearance</h2><span class="section-tag">PERSONALIZE</span></div>
         <div class="theme-list" id="theme-list" role="radiogroup" aria-label="Theme"></div>
+        <h3 class="sub-h" id="art-title">Home picture</h3>
+        <div id="picture-list" aria-labelledby="art-title" role="group"></div>
         <h3 class="sub-h">Accent color</h3>
         <div class="accent-list" id="accent-list" role="radiogroup" aria-label="Accent color"></div>
       </section>

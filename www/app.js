@@ -158,7 +158,7 @@
   function setBusy(busy, status, title, note) {
     state.busy = busy;
     if (!busy) state.batch = null;
-    [el.btnAnalyze, el.btnClean, el.btnBatch, el.btnUnlock, $("#o-analyze"), $("#bubble"), $("#b-add"), $("#b-pw")].forEach((b) => (b.disabled = busy));
+    [el.btnAnalyze, el.btnClean, el.btnBatch, el.btnUnlock, $("#o-analyze"), $("#quick-analyze"), $("#bubble"), $("#b-add"), $("#b-pw")].forEach((b) => (b.disabled = busy));
     el.busyBar.hidden = !busy;
     if (busy) showOverlay(title, note); else hideOverlay();
     if (status) setStatus(status);
@@ -282,7 +282,7 @@
       watermark: el.watermark.value, customText: el.customText.value, imgWm: el.imgWm.checked, xrefs: el.xrefs.value,
       meta: el.meta.checked, annots: el.annots.checked, links: el.links.checked, extras: el.extras.checked, hidden: el.hidden.checked,
       lite: el.lite.checked,
-      theme: look.theme, accent: look.accent, v: 3,
+      theme: look.theme, picture: look.picture, accent: look.accent, v: 3,
     };
   }
   function resizeCustomTextField() {
@@ -298,7 +298,8 @@
     resizeCustomTextField();
     el.meta.checked = true; el.annots.checked = !!s.annots; el.links.checked = !!s.links; el.extras.checked = true; el.hidden.checked = !!s.hidden; el.lite.checked = !!s.lite; applyLite();
     look.theme = THEMES.some((t) => t.id === s.theme) ? s.theme : "system";
-    look.accent = Number.isInteger(s.accent) ? s.accent : 0;
+    look.picture = PICTURES.some(([key]) => key === s.picture) ? s.picture : "auto";
+    look.accent = Number.isInteger(s.accent) && s.accent >= 0 ? s.accent : 0;
     applyAppearance();
     syncRange(el.top, el.topRange); syncRange(el.bottom, el.bottomRange);
     renderOverlay(); renderXrefChips();
@@ -645,6 +646,47 @@
   }
 
   /* Preview rendering: quick page flips are merged into one render; size follows the screen */
+  // Keep only a small window of page previews, even for very long documents.
+  const wideViewer = matchMedia("(min-width: 1080px) and (min-height: 540px)");
+  const thumbs = $("#thumbs");
+  let railGeneration = 0;
+  function clearRail() {
+    railGeneration++;
+    for (const img of thumbs.querySelectorAll("img")) URL.revokeObjectURL(img.src);
+    thumbs.replaceChildren();
+  }
+  async function fillRail() {
+    clearRail();
+    if (!wideViewer.matches || !document.body.classList.contains("viewer-open") || el.prevImg.hidden) return;
+    const gen = railGeneration, current = state.page;
+    const path = state.previewSrc === "clean" ? state.cleanPath : state.inPath;
+    const password = state.previewSrc === "clean" ? "" : state.pw;
+    const start = Math.max(0, Math.min(current - 2, state.pages - 5));
+    const buttons = [];
+    for (let page = start; page < Math.min(start + 5, state.pages); page++) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = String(page + 1);
+      b.setAttribute("aria-label", "Page " + (page + 1));
+      b.setAttribute("aria-current", page === current ? "page" : "false");
+      b.onclick = () => { if (!state.busy && page !== state.page) { state.page = page; loadPreview(); } };
+      thumbs.append(b);
+      buttons.push({ b, page });
+    }
+    for (const { b, page } of buttons) {
+      if (gen !== railGeneration) return;
+      try {
+        const r = await rpc("preview", { path, password, page, zoom: 0.25 });
+        if (gen !== railGeneration) return;
+        const img = new Image();
+        img.alt = "";
+        img.src = URL.createObjectURL(new Blob([r.png], { type: "image/jpeg" }));
+        b.prepend(img);
+        if (page === current) b.scrollIntoView({ block: "nearest" });
+      } catch { /* Page numbers remain available if a thumbnail fails. */ }
+    }
+  }
+  wideViewer.addEventListener("change", fillRail);
   let previewRun = null, previewAgain = false;
   function previewZoom() {
     if (!state.pageW) return 1.5;
@@ -652,6 +694,7 @@
     return Math.min(2.5, Math.max(0.8, target / Math.max(state.pageW, state.pageH)));
   }
   function loadPreview() {
+    clearRail();
     if (previewRun) { previewAgain = true; return previewRun; }
     previewRun = (async () => { do { previewAgain = false; await loadPreviewOnce(); } while (previewAgain); })().finally(() => { previewRun = null; });
     return previewRun;
@@ -686,6 +729,7 @@
       if (state.shownPage !== r.page) { zoomG.reset(); state.shownPage = r.page; }
       zoomG.refresh();
       loadTextLayer(path, pw, r.page, token);
+      fillRail();
     } catch (err) {
       if (token !== state.previewToken) return;
       el.prevImg.hidden = true;
@@ -858,16 +902,40 @@
   }
   // Android app: stream the file to native code in chunks, which then opens
   // "Save to…" (system file picker) or the share sheet.
-  async function nativeSend(blob, name, mode) {
-    NATIVE.begin(name, blob.type || "application/octet-stream");
-    const CH = 3 * 256 * 1024; // multiple of 3 keeps each base64 chunk self-contained
-    for (let o = 0; o < blob.size; o += CH) {
-      const u8 = new Uint8Array(await blob.slice(o, o + CH).arrayBuffer());
-      let bin = "";
-      for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-      NATIVE.chunk(btoa(bin));
-    }
-    NATIVE.finish(mode);
+  let exportQueue = Promise.resolve(), exportTicket = 0, pendingExport = null;
+  window.__onExportFinished = json => {
+    const result = JSON.parse(json);
+    if (!pendingExport || result.ticket !== pendingExport.ticket) return;
+    const { resolve, reject } = pendingExport;
+    pendingExport = null;
+    if (result.ok) resolve();
+    else reject(new Error(result.error || "Could not verify the saved PDF"));
+  };
+  function nativeSend(blob, name, mode) {
+    // The bridge has a single chunk stream. Never interleave two transfers.
+    const transfer = exportQueue.then(async () => {
+      NATIVE.begin(name, blob.type || "application/octet-stream");
+      try {
+        const CH = 3 * 64 * 1024;
+        for (let o = 0; o < blob.size; o += CH) {
+          const u8 = new Uint8Array(await blob.slice(o, o + CH).arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+          NATIVE.chunk(btoa(bin));
+        }
+        if (mode !== "folder") return NATIVE.finish(mode);
+        await new Promise((resolve, reject) => {
+          pendingExport = { ticket: ++exportTicket, resolve, reject };
+          NATIVE.finishFolder(exportTicket, blob.size);
+        });
+      } catch (err) {
+        pendingExport = null;
+        NATIVE.abortExport();
+        throw err;
+      }
+    });
+    exportQueue = transfer.catch(() => {});
+    return transfer;
   }
   function download(blob, name) {
     if (NATIVE) { nativeSend(blob, name, "save").catch((e) => toast("Couldn't save: " + e.message, true)); return; }
@@ -998,10 +1066,14 @@
       NATIVE.pickFolder();
     });
   }
-  async function saveBlob(blob, name, quiet) {
+  async function saveBlob(blob, name) {
     if (window.depdfDesktop) return window.depdfDesktop.save(blob, name);
-    if (NATIVE && typeof NATIVE.pickFolder === "function") await nativeSend(blob, name, quiet ? "folder_quiet" : "folder");
-    else download(blob, name);
+    if (!NATIVE || typeof NATIVE.pickFolder !== "function") return download(blob, name);
+    const cancel = $("#busy-cancel"), wasHidden = cancel.hidden;
+    cancel.hidden = true;
+    el.ovlDetail.textContent = "Saving and checking " + name + "…";
+    try { await nativeSend(blob, name, "folder"); }
+    finally { cancel.hidden = wasHidden; }
   }
   el.btnUnlock.addEventListener("click", () => openNameDialog("unlock"));
   el.btnClean.addEventListener("click", () => openNameDialog("clean"));
@@ -1057,7 +1129,7 @@
       name = await saveBlob(blob, name) || name;
       setBusy(false, "Done");
       if (!NATIVE) toast("Saved " + name);
-      else toast("Saving to " + folder + "…");
+      else toast("Saved to " + folder);
     } catch (err) { if (err.cancelled) { await afterCancel(false); return; } fail(title + " failed", err); }
   }
 
@@ -1273,6 +1345,7 @@
     const on = nav.view === "upload" && nav.mode === "single" && !!state.file;
     VIEWS.upload.dataset.file = on ? "1" : "0";
     document.body.classList.toggle("viewer-open", on);
+    if (on) { syncPanel(); if (!state.busy) fillRail(); } else clearRail();
   }
   $("#m-upload").addEventListener("click", () => { if (state.busy) return; if (state.file) go("upload", "single"); else el.fileInput.click(); });
   $("#m-replace").addEventListener("click", () => { if (!state.busy) el.fileInput.click(); });
@@ -1283,9 +1356,10 @@
   function syncUploadItem() {
     const f = state.file;
     $("#m-upload-title").textContent = f ? f.name : "Open a PDF";
-    $("#m-upload-sub").textContent = f ? [fmtSize(f.size), state.pages ? state.pages + " pages" : "", state.locked ? "unlocked" : ""].filter(Boolean).join(" · ") : "Review, clean up or unlock";
+    $("#m-upload-sub").textContent = f ? [fmtSize(f.size), state.pages ? state.pages + " pages" : "", state.locked ? "unlocked" : ""].filter(Boolean).join(" · ") : "";
     $("#m-upload .mi use").setAttribute("href", f ? "#i-file" : "#i-upload");
     $("#m-upload-actions").hidden = !f;
+    $("#m-upload-item").classList.toggle("loaded", !!f);
   }
   async function clearFile() {
     const paths = [state.inPath, state.cleanPath].filter(Boolean);
@@ -1309,23 +1383,41 @@
     { id: "midnight", name: "Midnight", sw: "linear-gradient(#000,#0b0b10)" },
     { id: "sepia", name: "Sepia", sw: "linear-gradient(#f3ead7,#fbf5e8)" },
     { id: "eraser", name: "Eraser", sw: "linear-gradient(115deg,#fbeee9 55%,#e0457b 55%)" },
-    { id: "soap", name: "Sponge", sw: "radial-gradient(circle at 32% 38%,#fff 0 16%,#bfeaf0 17% 22%,transparent 23%),linear-gradient(#eefaf8,#cdeae6)" },
+    { id: "soap", name: "Soap", sw: "radial-gradient(circle at 32% 38%,#fff 0 16%,#bfeaf0 17% 22%,transparent 23%),linear-gradient(#eefaf8,#cdeae6)" },
   ];
   /* [name, accent (text/outline), gradient start, gradient end] */
   const ACCENTS = {
-    light: [["Forest", "#27665a", "#245b51", "#317969"], ["Teal", "#0f766e", "#0f766e", "#0891b2"], ["Rose", "#be123c", "#be123c", "#e11d48"], ["Orange", "#c2410c", "#c2410c", "#ea580c"], ["Blue", "#1d4ed8", "#1d4ed8", "#0ea5e9"]],
+    light: [["Forest", "#00695e", "#00695e", "#317969"], ["Teal", "#0f766e", "#0f766e", "#0891b2"], ["Rose", "#be123c", "#be123c", "#e11d48"], ["Orange", "#c2410c", "#c2410c", "#ea580c"], ["Blue", "#1d4ed8", "#1d4ed8", "#0ea5e9"]],
     dark: [["Sage", "#96d4b9", "#245b51", "#317969"], ["Mint", "#34d399", "#047857", "#059669"], ["Sky", "#38bdf8", "#0369a1", "#0284c7"], ["Pink", "#f472b6", "#be185d", "#db2777"], ["Amber", "#fbbf24", "#b45309", "#d97706"]],
     midnight: [["Cyan", "#22d3ee", "#0e7490", "#0891b2"], ["Lime", "#a3e635", "#4d7c0f", "#65a30d"], ["Magenta", "#e879f9", "#a21caf", "#c026d3"], ["Coral", "#fb7185", "#be123c", "#e11d48"], ["Gold", "#facc15", "#a16207", "#ca8a04"]],
     eraser: [["Rubber pink", "#c2185b", "#c2185b", "#e0457b"], ["Sleeve blue", "#1d4ed8", "#1d4ed8", "#3b82f6"], ["Graphite", "#374151", "#374151", "#6b7280"], ["Pencil yellow", "#b45309", "#b45309", "#e39a1d"], ["Brick red", "#b91c1c", "#b91c1c", "#ef4444"]],
-    soap: [["Aqua", "#0e8f9b", "#0e8f9b", "#2bb3c0"], ["Lavender", "#6d4fd0", "#6d4fd0", "#8b6df0"], ["Mint", "#0b8a63", "#0b8a63", "#22b985"], ["Rose petal", "#c93a6e", "#c93a6e", "#e8609a"], ["Citrus", "#c2680a", "#c2680a", "#e39a1d"]],
+    soap: [["Aqua", "#007583", "#007583", "#2bb3c0"], ["Lavender", "#6d4fd0", "#6d4fd0", "#8b6df0"], ["Mint", "#0b8a63", "#0b8a63", "#22b985"], ["Rose petal", "#c93a6e", "#c93a6e", "#e8609a"], ["Citrus", "#c2680a", "#c2680a", "#e39a1d"]],
     sepia: [["Terracotta", "#b45309", "#b45309", "#d97706"], ["Olive", "#4d7c0f", "#4d7c0f", "#65a30d"], ["Teal", "#0f766e", "#0f766e", "#0d9488"], ["Plum", "#86198f", "#86198f", "#a21caf"], ["Navy", "#1e40af", "#1e40af", "#2563eb"]],
   };
-  const look = { theme: "system", accent: 0 };
+  const PICTURES = [["auto", "Match theme"], ["ridge", "Mountains"], ["night", "Moonlight"], ["soap", "Soap bubbles"], ["eraser", "Eraser sketch"], ["none", "No picture"]];
+  const look = { picture: "auto", theme: "system", accent: 0 };
   const darkMQ = window.matchMedia("(prefers-color-scheme: dark)");
   const effectiveTheme = () => (look.theme === "system" ? (darkMQ.matches ? "dark" : "light") : look.theme);
   function applyAppearance() {
     const t = effectiveTheme(), root = document.documentElement;
     root.dataset.theme = t;
+    const linked = { soap: "soap", eraser: "eraser", dark: "night", midnight: "night" }[t] || "ridge";
+    root.dataset.picture = look.picture === "auto" ? linked : look.picture;
+    const pictures = $("#picture-list");
+    if (!pictures.childElementCount) {
+      for (const [key, label] of PICTURES) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.key = key;
+        button.append(document.createElement("span"), label);
+        button.addEventListener("click", () => { look.picture = key; applyAppearance(); persist(); });
+        pictures.append(button);
+      }
+    }
+    for (const button of pictures.children) {
+      button.firstChild.dataset.scene = button.dataset.key === "auto" ? linked : button.dataset.key;
+      button.setAttribute("aria-pressed", String(button.dataset.key === look.picture));
+    }
     const list = ACCENTS[t];
     const a = list[Math.min(look.accent, list.length - 1)];
     root.style.setProperty("--accent", a[1]);
@@ -1356,8 +1448,8 @@
       b.type = "button"; b.className = "theme-chip"; b.setAttribute("role", "radio");
       b.setAttribute("aria-checked", String(look.theme === t.id));
       const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = t.sw;
-      if (t.id === "eraser") {
-        const image = document.createElement("img"); image.src = "icons/tool-eraser.png"; image.alt = "";
+      if (t.id === "eraser" || t.id === "soap") {
+        const image = document.createElement("img"); image.src = "icons/tool-" + t.id + ".png"; image.alt = "";
         sw.classList.add("eraser-swatch"); sw.style.background = "var(--surface-2)"; sw.append(image);
       }
       const nm = document.createElement("span"); nm.textContent = t.name;
@@ -1529,6 +1621,7 @@
         tx = animation.tx + (tx - animation.tx) * k; ty = animation.ty + (ty - animation.ty) * k;
         if (t === 1) animation = null;
       }
+      $("#zoom-fit").textContent = Math.round(s * 100) + "%";
       zoomG.s = s; zoomG.tx = tx; zoomG.ty = ty;
       wrap.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
       wrap.style.setProperty("--zs", String(s));
@@ -1667,6 +1760,14 @@
       else if (e.key === "-") zoomTo(zoomG.s / 1.4);
       else if (e.key === "0") zoomG.reset();
     });
+    $("#zoom-fit").addEventListener("click", zoomG.reset);
+    for (const [id, factor] of [["#zoom-in", 1.4], ["#zoom-out", 1 / 1.4]]) {
+      $(id).addEventListener("click", () => {
+        const next = Math.max(1, Math.min(MAX, zoomG.s * factor));
+        const k = next / zoomG.s, x = stage.clientWidth / 2, y = stage.clientHeight / 2;
+        apply(next, x - (x - zoomG.tx) * k, y - (y - zoomG.ty) * k, true);
+      });
+    }
     window.addEventListener("resize", zoomG.refresh);
   })();
 
@@ -1692,6 +1793,27 @@
     const ot = [el.meta, el.annots, el.links, el.extras, el.hidden].filter((x) => x.checked).length;
     $("#o-other-s").textContent = ot ? ot + " on" : "None";
   }
+  // Use the same settings and action handlers as the touch sheet.
+  function syncPanel() {
+    document.querySelectorAll("[data-option]").forEach(input => {
+      input.checked = document.getElementById(input.dataset.option).checked;
+    });
+  }
+  document.querySelectorAll("[data-option]").forEach(input => {
+    input.addEventListener("change", () => {
+      const setting = document.getElementById(input.dataset.option);
+      if (setting.checked !== input.checked) setting.click();
+      syncPanel();
+    });
+  });
+  document.addEventListener("change", syncPanel);
+  $("#show-options").addEventListener("click", () => { if (!state.busy) openOptions(); });
+  $("#quick-analyze").addEventListener("click", () => el.btnAnalyze.click());
+  document.querySelectorAll("[data-tool]").forEach(button => {
+    button.addEventListener("click", () => {
+      if (!state.busy) document.getElementById(button.dataset.tool).click();
+    });
+  });
   function openOptions() { refreshOptStates(); openModal("modal-opts"); }
   const optsModal = $("#modal-opts");
   const fresh = () => Date.now() - (optsModal._t || 0) < 400;
@@ -2478,7 +2600,7 @@
         const outP = "/out/batch/" + it.id + "/" + outName;
         await rpc("job", { job: { kind: "clean", input: it.work, output: outP, password: "", options: opts } });
         const got = await rpc("get", { path: outP, discard: true });
-        await saveBlob(new Blob([got.buffer], { type: "application/pdf" }), outName, true);
+        await saveBlob(new Blob([got.buffer], { type: "application/pdf" }), outName);
         it.status = "done"; it.error = ""; ok++;
       } catch (err) {
         if (err.cancelled) { cancelled = true; break; }

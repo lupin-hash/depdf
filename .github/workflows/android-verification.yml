@@ -44,3 +44,10 @@ jobs:
           adb shell svc data disable
           adb install -t dist/DePDF-debug.apk
           node tests/android-device.cjs emulator-5582 build/test.pdf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DePDF-Android-debug
+          path: |
+            dist/DePDF-debug.apk
+            dist/DePDF-debug.sha256
+          if-no-files-found: error

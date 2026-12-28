@@ -39,6 +39,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.net.HttpURLConnection
@@ -59,10 +60,11 @@ class MainActivity : BridgeActivity() {
 
     private var chooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingSave: File? = null
+    private val exportResult = AtomicReference("")
     private val folderResult = AtomicReference("")
     private val updateResult = AtomicReference("")
     private val checkingUpdate = AtomicBoolean(false)
-    private var treeUri: Uri? = null
+    @Volatile private var treeUri: Uri? = null
     private val importing = AtomicBoolean(false)
     private val incomingStream = AtomicReference<InputStream?>(null)
 
@@ -90,24 +92,33 @@ class MainActivity : BridgeActivity() {
     private val folderLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val uri = result.data?.data
-            val json = JSONObject()
-            if (result.resultCode == RESULT_OK && uri != null) {
-                try {
-                    contentResolver.takePersistableUriPermission(
-                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
-                } catch (_: Exception) { }
-                treeUri = uri
-                getPreferences(MODE_PRIVATE).edit().putString("tree", uri.toString()).apply()
-                json.put("ok", true).put("name", folderLabel(uri))
+            if (result.resultCode == RESULT_OK && uri?.scheme == "content") {
+                // Provider IPC may stall while the picker returns focus to the activity.
+                Thread {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                        getPreferences(MODE_PRIVATE).edit().putString("tree", uri.toString()).apply()
+                    } catch (_: Exception) { /* A temporary grant still works for this export. */ }
+                    treeUri = uri
+                    folderPicked(uri)
+                }.start()
             } else {
-                json.put("ok", false)
+                folderPicked(null)
             }
-            folderResult.set(json.toString())
-            web.evaluateJavascript(
+        }
+
+    private fun folderPicked(uri: Uri?) {
+        val json = JSONObject().put("ok", uri != null)
+        if (uri != null) json.put("name", folderLabel(uri))
+        folderResult.set(json.toString())
+        web.post {
+            if (!isDestroyed && !isFinishing) web.evaluateJavascript(
                 "window.__onFolderPicked && window.__onFolderPicked(AndroidBridge.takeFolderResult())", null
             )
         }
+    }
 
     private val backCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
@@ -129,9 +140,7 @@ class MainActivity : BridgeActivity() {
             if (result.resultCode == RESULT_OK && target?.scheme == "content") {
                 Thread {
                     try {
-                        contentResolver.openOutputStream(target, "wt")?.use { out ->
-                            src.inputStream().use { it.copyTo(out) }
-                        } ?: throw IOException("Cannot write the selected document")
+                        writeAndVerify(src, target)
                         toast("Saved")
                     } catch (e: Exception) {
                         toast("Couldn't save: ${e.message}")
@@ -365,7 +374,7 @@ class MainActivity : BridgeActivity() {
 
         @JavascriptInterface
         fun begin(name: String, mimeType: String) {
-            out?.close()
+            check(out == null) { "Another export is in progress" }
             val dir = File(cacheDir, "export").apply { mkdirs() }
             // A pending share or batch save can still be reading the previous file.
             val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
@@ -382,31 +391,75 @@ class MainActivity : BridgeActivity() {
 
         @JavascriptInterface
         fun chunk(base64: String) {
-            out?.write(Base64.decode(base64, Base64.DEFAULT))
+            checkNotNull(out).write(Base64.decode(base64, Base64.DEFAULT))
+        }
+
+        @JavascriptInterface
+        fun abortExport() {
+            try { out?.close() } finally {
+                out = null
+                tmp?.delete()
+                tmp = null
+            }
+        }
+
+        private fun takeExport(): File {
+            checkNotNull(out).close()
+            out = null
+            val file = checkNotNull(tmp)
+            tmp = null
+            return file
+        }
+
+        @JavascriptInterface
+        fun finishFolder(ticket: Int, expectedBytes: Long) {
+            val file = takeExport()
+            val name = display
+            val type = mime
+            val tree = treeUri
+            Thread {
+                val result = JSONObject().put("ticket", ticket)
+                try {
+                    if (tree == null) throw IOException("Choose a folder first")
+                    if (file.length() != expectedBytes || expectedBytes <= 0L) throw IOException("Incomplete export")
+                    saveToFolder(file, type, tree, name)
+                    result.put("ok", true)
+                } catch (e: Exception) {
+                    result.put("ok", false).put("error", e.message ?: "Could not verify the saved PDF")
+                } finally {
+                    file.delete()
+                }
+                exportResult.set(result.toString())
+                web.post {
+                    if (!isDestroyed && !isFinishing) web.evaluateJavascript(
+                        "window.__onExportFinished && window.__onExportFinished(AndroidBridge.takeExportResult())", null
+                    )
+                }
+            }.start()
         }
 
         /** mode = "save" (system "save as" picker) or "share" (share sheet). */
         @JavascriptInterface
         fun finish(mode: String) {
-            out?.close()
-            out = null
-            val file = tmp ?: return
-            tmp = null
+            val file = takeExport()
             val name = display
             val type = mime
             runOnUiThread {
                 try {
                     when (mode) {
                         "share" -> shareFile(file, type, name)
-                        "folder" -> saveToFolder(file, type, name, false)
-                        "folder_quiet" -> saveToFolder(file, type, name, true)
-                        else -> saveFile(file, type, name)
+                        "save" -> saveFile(file, type, name)
+                        else -> throw IOException("Unsupported export mode")
                     }
                 } catch (e: Exception) {
+                    file.delete()
                     toast("Couldn't ${if (mode == "share") "share" else "save"}: ${e.message}")
                 }
             }
         }
+
+        @JavascriptInterface
+        fun takeExportResult(): String = exportResult.getAndSet("")
 
         /** Opens the system folder picker; the result arrives via window.__onFolderPicked(json). */
         @JavascriptInterface
@@ -422,6 +475,7 @@ class MainActivity : BridgeActivity() {
                 try {
                     folderLauncher.launch(intent)
                 } catch (e: Exception) {
+                    folderPicked(null)
                     toast("No folder picker available")
                 }
             }
@@ -574,27 +628,42 @@ class MainActivity : BridgeActivity() {
         "folder"
     }
 
-    /** Writes a finished file into the folder the user picked. */
-    private fun saveToFolder(file: File, mime: String, name: String, quiet: Boolean = false) {
-        val tree = treeUri
-        if (tree == null) {
-            saveFile(file, mime, name)
-            return
-        }
-        Thread {
-            try {
-                val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-                val doc = DocumentsContract.createDocument(contentResolver, parent, mime, name)
-                    ?: throw IOException("Can't create the file")
-                contentResolver.openOutputStream(doc, "w")?.use { out ->
-                    file.inputStream().use { it.copyTo(out) }
-                }
-                if (!quiet) toast("Saved to ${folderLabel(tree)}")
-            } catch (e: Exception) {
-                toast("Couldn't save: ${e.message}")
+    // The engine already reopened the generated PDF. Confirm that Android stored
+    // those same bytes, including when a provider silently truncates a write.
+    private fun writeAndVerify(file: File, target: Uri) {
+        val buffer = ByteArray(64 * 1024)
+        fun transfer(input: InputStream, output: java.io.OutputStream? = null): ByteArray {
+            val hash = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                output?.write(buffer, 0, count)
+                hash.update(buffer, 0, count)
+                total += count
             }
-            file.delete()
-        }.start()
+            if (total == 0L || total != file.length()) throw IOException("Incomplete PDF")
+            return hash.digest()
+        }
+        val expected = file.inputStream().use { input ->
+            val stream = contentResolver.openOutputStream(target, "wt") ?: throw IOException("Cannot write PDF")
+            stream.use { transfer(input, it) }
+        }
+        val saved = contentResolver.openInputStream(target) ?: throw IOException("Cannot reopen PDF")
+        if (!expected.contentEquals(saved.use { transfer(it) })) throw IOException("Saved PDF differs from the original export")
+    }
+
+    private fun saveToFolder(file: File, mime: String, tree: Uri, name: String) {
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val doc = DocumentsContract.createDocument(contentResolver, parent, mime, name)
+            ?: throw IOException("Cannot create PDF")
+        try {
+            writeAndVerify(file, doc)
+        } catch (e: Exception) {
+            // Only delete the new document, never a user-selected existing URI.
+            runCatching { DocumentsContract.deleteDocument(contentResolver, doc) }
+            throw e
+        }
     }
 
     private fun saveFile(file: File, mime: String, name: String) {

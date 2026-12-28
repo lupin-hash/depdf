@@ -164,6 +164,20 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
     await page.setViewportSize({ width: 412, height: 915 });
     if (process.env.UI_SCREENSHOTS_DIR) { fs.mkdirSync(process.env.UI_SCREENSHOTS_DIR, { recursive: true }); await page.screenshot({ path: path.join(process.env.UI_SCREENSHOTS_DIR, 'home-light.png'), fullPage: true, animations: 'disabled' }); }
   });
+  await t.test('home artwork follows themes until a picture is pinned', async () => {
+    await page.click('#m-settings');
+    for (const [theme, picture] of [['Soap', 'soap'], ['Eraser', 'eraser'], ['Dark', 'night']]) {
+      await page.getByRole('radio', { name: theme, exact: true }).click();
+      assert.equal(await page.getAttribute('html', 'data-picture'), picture);
+    }
+    await page.click('#picture-list [data-key="ridge"]');
+    await page.getByRole('radio', { name: 'Soap', exact: true }).click();
+    assert.equal(await page.getAttribute('html', 'data-picture'), 'ridge');
+    await page.click('#picture-list [data-key="auto"]');
+    assert.equal(await page.getAttribute('html', 'data-picture'), 'soap');
+    await page.getByRole('radio', { name: 'System', exact: true }).click();
+    await page.click('#back-btn');
+  });
   await t.test('settings contain credits and a readable permission/responsibility disclaimer in light and dark themes', async () => {
     await page.locator('#m-settings').click();
     assert.equal(await page.locator('#credits .developer-credit strong').textContent(), 'DePDF developer');
@@ -187,8 +201,15 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
   await page.locator('#prev-img').evaluate(img => img.decode());
 
   await t.test('fit view keeps the entire page inside the stage', async () => {
-    const img = await page.locator('#prev-img').boundingBox(), stage = await page.locator('#stage').boundingBox();
-    assert(img.width <= stage.width + 1); assert(img.x >= stage.x - 1); assert(img.x + img.width <= stage.x + stage.width + 1);
+    for (const [width, height] of [[320, 560], [844, 390], [1400, 900], [412, 915]]) {
+      await page.setViewportSize({ width, height });
+      const img = await page.locator('#prev-img').boundingBox(), stage = await page.locator('#stage').boundingBox();
+      assert(img.width > 0 && img.height > 0);
+      assert(img.x >= stage.x - 1 && img.x + img.width <= stage.x + stage.width + 1);
+      assert(img.y >= stage.y - 1 && img.y + img.height <= stage.y + stage.height + 1);
+      assert.equal(await page.isVisible('#page-rail'), width === 1400);
+      assert(await page.isVisible('#quick-analyze'));
+    }
   });
 
   async function word(name) {
@@ -520,6 +541,43 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
         await page.screenshot({path:path.join(process.env.UI_SCREENSHOTS_DIR, 'settings-final-' + theme.toLowerCase() + '.png'), fullPage:true});
       }
     }
+  });
+  await t.test('Android batch waits for the matching write receipt and counts only successful exports', async () => {
+    await page.click('#back-btn');
+    await page.evaluate(() => {
+      window.writes = [];
+      Object.assign(window.AndroidBridge, {
+        pickFolder() { window.__onFolderPicked(JSON.stringify({ok:true, name:'QA'})); },
+        begin(name) { window.writes.push({ name, bytes:0 }); },
+        chunk(data) { window.writes.at(-1).bytes += atob(data).length; },
+        finishFolder(ticket, size) { Object.assign(window.writes.at(-1), {ticket, size}); },
+        abortExport() {}
+      });
+    });
+    await page.setInputFiles('#batch-input', ['first.pdf', 'second.pdf'].map(name => ({
+      name, mimeType:'application/pdf', buffer:textPdf()
+    })));
+    await page.waitForFunction(() => document.querySelectorAll('#batch-list li').length === 2);
+    await page.evaluate(() => document.querySelector('#o-analyze').click());
+    await page.click('#an-clean');
+    await page.click('#nm-save');
+    await page.waitForFunction(() => window.writes[0]?.ticket);
+    const first = await page.evaluate(() => window.writes[0]);
+    assert(first.bytes > 0 && first.bytes === first.size);
+    const receipt = (ticket, ok) => page.evaluate(result => window.__onExportFinished(JSON.stringify(result)),
+      { ticket, ok, error:'Storage full' });
+    await receipt(first.ticket + 100, true);
+    assert.equal(await page.evaluate(() => window.writes.length), 1);
+    assert(await page.isHidden('#modal-confirm'));
+    await receipt(first.ticket, false);
+    await page.waitForFunction(() => window.writes[1]?.ticket);
+    await receipt(first.ticket, true);
+    assert(await page.isHidden('#modal-confirm'));
+    await receipt(await page.evaluate(() => window.writes[1].ticket), true);
+    await page.waitForSelector('#modal-confirm:not([hidden])');
+    assert.equal(await page.innerText('#mc-title'), '1 of 2 saved');
+    assert.match(await page.innerText('#mc-text'), /first.pdf/);
+    assert.match(await page.innerText('#batch-list'), /Storage full/);
   });
   await t.test('no uncaught page errors', () => assert.deepEqual(errors, []));
 });
