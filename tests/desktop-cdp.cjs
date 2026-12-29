@@ -46,7 +46,14 @@ async function connectToWindow(app,home,profile,portFile) {
       const url = "http://127.0.0.1:"+port;
       const info = await fetch(url+"/json/version",{signal:AbortSignal.timeout(2000)})
         .then(res=>res.json()).catch(()=>null);
-      if (info?.webSocketDebuggerUrl) return chromium.connectOverCDP(url);
+      if (info?.webSocketDebuggerUrl) {
+        try {
+          return await chromium.connectOverCDP(info.webSocketDebuggerUrl, {timeout:60000});
+        } catch (error) {
+          if (Date.now() >= deadline || !/ECONNRESET|ECONNREFUSED|disconnected/i.test(error.message)) throw error;
+          port = undefined;
+        }
+      }
     }
     await new Promise(resolve=>setTimeout(resolve,250));
   }

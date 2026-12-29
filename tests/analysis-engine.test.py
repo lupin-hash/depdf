@@ -60,6 +60,64 @@ class AnalysisPreviewTests(unittest.TestCase):
         for value in kept:
             self.assertIn(value, text)
 
+    def test_imperfect_whole_lines_preview_and_batch_job(self):
+        doc = fitz.open()
+        for n in [1, 12]:
+            page = doc.new_page(width=600, height=800)
+            for y, text in [(50, f'Q4 Annual Summary | Page {n}'),
+                            (300, 'Annual Summary in body'),
+                            (360, 'Internal Confidential Copy 34'),
+                            (390, 'Keep confidentially distinct'),
+                            (760, f'Prepared by Sample Company {n}')]:
+                page.insert_text((55, y), text)
+            page.insert_text((410, 360), 'Keep column')
+        doc.save(self.input)
+        doc.close()
+        opts = dict(header='Anual summary', footer='Sample Compny 9',
+                    watermark='Confidentail Copy', whole_margin_lines=True,
+                    whole_watermark_lines=True, remove_image_watermarks=False)
+        job = dict(input=str(self.input), options=opts)
+        info = json.loads(engine.run_job(json.dumps(dict(job, kind='analyze'))))
+        affected = ' '.join(i['text'] for i in info['details']['text']['items'])
+        for phrase in ['Q4', 'Internal', 'Prepared', '34']:
+            self.assertIn(phrase, affected)
+        self.assertNotIn('Keep', affected)
+        self.assertEqual(info['report'].count('2 text match(es)'), 3)
+        engine.run_job(json.dumps(dict(job, kind='clean', output=str(self.output))))
+        with fitz.open(self.output) as cleaned:
+            self.assertEqual(len(cleaned), 2)
+            for page in cleaned:
+                self.assertEqual(page.get_text().splitlines(), [
+                    'Annual Summary in body', 'Keep confidentially distinct', 'Keep column'])
+                self.assertTrue(page.get_pixmap().width)
+
+    def test_line_guards_and_default_phrase_mode(self):
+        doc = fitz.open()
+        page = doc.new_page()
+        for n, text in enumerate(['Keep Report suffix', 'Annual', 'Summary', 'Important 1234', 'Reporter notes']):
+            page.insert_text((60, 50 + n * 35), text)
+        doc.save(self.input)
+        doc.close()
+        self.assert_cleaned(self.options(header_phrases=['Report']), ['Keep Report suffix'], ['Keep', 'suffix'])
+        self.assert_cleaned(self.options(whole_watermark_lines=True,
+            watermark_phrases=['Annual Summary', '1234', 'port']),
+            [], ['Keep Report suffix', 'Annual', 'Summary', 'Important 1234', 'Reporter notes'])
+
+    def test_rotated_margins_follow_displayed_page(self):
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=800)
+            page.insert_text((60, 420), 'Annual Summary', rotate=90)
+            page.insert_text((300, 140), 'Annual Summary body', rotate=90)
+            page.insert_text((550, 420), 'Footer company', rotate=90)
+            page.set_rotation(90)
+            doc.save(self.input)
+        for whole in (False, True):
+            options = self.options(header_phrases=['Annual Summary'],
+                                   footer_phrases=['Footer compny'], whole_margin_lines=whole)
+            self.assertEqual(self.preview(options)['text']['total'], 4)
+            self.assert_cleaned(options, ['Footer company'], ['Annual Summary body'])
+            self.output.unlink()
+
     def test_header_preview_matches_real_cleanup_without_changing_original(self):
         self.fixture()
         options = self.options(top_percent=25)
@@ -251,11 +309,19 @@ class AnalysisPreviewTests(unittest.TestCase):
         with fitz.open(self.input) as doc:
             for _ in range(99):
                 doc.new_page()
+            tags = []
+            for i in range(4100):
+                tag = doc.get_new_xref()
+                tags.append(f"{tag} 0 R")
+                extra = " /PieceInfo (PRIVATE_EDITOR_HISTORY_MARKER)" if i == 4099 else ""
+                doc.update_object(tag, f"<< /Type /StructElem /S /Span{extra} >>")
+            doc.xref_set_key(doc.pdf_catalog(), "TestTags", "[" + " ".join(tags) + "]")
             doc.save(large)
         self.input = large
         engine.clean_pdf(str(self.input), str(self.output), self.options())
         with fitz.open(self.output) as doc:
             self.assertEqual(len(doc), 100)
+            self.assertGreater(doc.xref_length(), 4096)
         self.assert_no_saved_history()
 
     def test_live_form_names_and_values_survive_history_cleanup(self):
@@ -307,6 +373,57 @@ class AnalysisPreviewTests(unittest.TestCase):
             self.assertEqual([i["xref"] for i in actual], [first, first, second])
             self.assertEqual([i["bbox"] for i in actual], [i["bbox"] for i in expected])
 
+    def test_overlapping_double_watermark_and_opaque_placeholder(self):
+        with fitz.open() as doc:
+            for i in range(3):
+                page = doc.new_page(width=300, height=300)
+                page.insert_text((50, 150), "Keep body text")
+                for mode in (0, 1):
+                    page.insert_text((50, 150), "Sample Mark  132", render_mode=mode)
+                if i < 2:
+                    mask = doc.get_new_xref()
+                    image = doc.get_new_xref()
+                    attrs = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /ColorSpace /DeviceGray"
+                    doc.update_object(mask, f"<<{attrs}>>")
+                    doc.update_stream(mask, bytes([255 if i else 0]))
+                    doc.update_object(image, f"<<{attrs} /SMask {mask} 0 R>>")
+                    doc.update_stream(image, b"\\x00")
+                page.insert_image(page.rect, xref=image)
+            doc.save(self.input)
+        opts = engine.CleanOptions(watermark_phrases=["Sample Mark"], whole_watermark_lines=True)
+        # Two independently painted copies of three words on each page.
+        self.assertEqual(self.preview(opts)["text"]["total"], 18)
+        self.assert_cleaned(opts, ["Sample Mark"], ["Keep body text"])
+        with fitz.open(self.output) as doc:
+            for page in doc:
+                self.assertEqual(page.get_pixmap().pixel(100, 100), (255, 255, 255))
+                self.assertEqual(page.get_text().strip(), "Keep body text")
+
+    def test_watermark_preserves_inherited_font_color_and_following_text(self):
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_font(fontname="helv")
+            xref = doc.get_new_xref()
+            doc.update_object(xref, "<<>>")
+            doc.update_stream(xref, b"BT /helv 14 Tf 1 0 0 rg 30 700 Td "
+                              b"[(DR) 20 <41> (F\\124)] TJ ET BT 30 640 Td (KEEP) Tj ET")
+            page.set_contents(xref)
+            doc.save(self.input)
+        opts = self.options(watermark_phrases=["DRAFT"])
+        self.assertEqual(self.preview(opts)["text"]["total"], 1)
+        self.assert_cleaned(opts, ["DRAFT"], ["KEEP"])
+        with fitz.open(self.output) as doc:
+            span = doc[0].get_text("dict")["blocks"][0]["lines"][0]["spans"][0]
+            self.assertEqual((span["size"], span["color"]), (14, 0xff0000))
+
+    def test_inline_pixels_are_not_text_even_after_false_end_marker(self):
+        data = b"BI /W 20 /H 1 /BPC 8 /CS /G ID EI  BT (DRAFT) Tj ET EI"
+        self.assertEqual(list(engine._shown_text_objects(data)), [])
+
+    def test_invalid_utf8_does_not_truncate_a_word_to_a_watermark(self):
+        self.assertFalse(engine._text_strings_match_phrase([b"DRAFT\xe9"], {"draft"}))
+        self.assertTrue(engine._text_strings_match_phrase([b"DRAFT\xe9"], {"drafté"}))
+
     def test_multiple_watermarks_and_split_text(self):
         stream = b"% BT ignored ET\nBT [(DR) 20 (AFT)] TJ ET BT (Body ET) Tj ET BT (COPY) Tj ET"
         objects = list(engine._shown_text_objects(stream))
@@ -314,6 +431,15 @@ class AnalysisPreviewTests(unittest.TestCase):
         targets = {"draft", "copy"}
         self.assertEqual([engine._text_strings_match_phrase(o[2], targets) for o in objects],
                          [True, False, True])
+
+    def test_text_scanner_respects_strings_names_comments_and_hex(self):
+        data = (b"/BT /ET % BT (not text) Tj ET\r"
+                b"BT /ET 10 Tf (keep (nested) \\(ET\\)) Tj ET "
+                b"BT [<44 52> -10 (AF) <54>] TJ ET")
+        objects = list(engine._shown_text_objects(data))
+        self.assertEqual([obj[2] for obj in objects],
+                         [[b"keep (nested) (ET)"], [b"DR", b"AF", b"T"]])
+        self.assertEqual(data[objects[1][0]:objects[1][1]], b"BT [<44 52> -10 (AF) <54>] TJ ET")
 
     def test_invalid_bands_are_rejected(self):
         self.fixture()

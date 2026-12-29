@@ -42,6 +42,8 @@ class CleanOptions:
     remove_links: bool = False
     remove_attachments_js: bool = False
     remove_hidden_text: bool = False
+    whole_margin_lines: bool = False
+    whole_watermark_lines: bool = False
 
     def __post_init__(self) -> None:
         if self.watermark_phrases is None:
@@ -207,9 +209,19 @@ def _collect_image_inventory(doc) -> dict:
             record["pages"].add(page_index + 1)
             record["page_indices"].add(page_index)
             record["max_coverage"] = max(record["max_coverage"], coverage)
+            if (record["width"], record["height"]) == (1, 1) and coverage >= 0.6:
+                record.setdefault("large_sizes", set()).add(
+                    (round(image_rect.width), round(image_rect.height)))
     for xref, record in inventory.items():
         if record["has_mask"]:
             record["mask_mean"] = _soft_mask_mean_opacity(doc, xref)
+            # Older exports can contain two versions of the same transparent
+            # placeholder, one with an incorrectly opaque one-bit soft mask.
+            if record.get("large_sizes") and doc.xref_get_key(xref, "BitsPerComponent")[1] == "1":
+                try:
+                    record["black_pixel"] = fitz.Pixmap(doc, xref).samples == b"\x00"
+                except Exception:
+                    pass
     return inventory
 
 
@@ -342,6 +354,8 @@ def _strip_image_metadata(doc) -> dict:
 
     for xref in range(1, doc.xref_length()):
         try:
+            if not doc.xref_is_stream(xref):
+                continue
             subtype_kind, subtype_value = doc.xref_get_key(xref, "Subtype")
             if subtype_kind != "name" or subtype_value != "/Image":
                 continue
@@ -414,10 +428,18 @@ def _likely_image_watermark_xrefs(inventory: dict) -> List[int]:
     page placement. Other image XRefs can be targeted explicitly by the user.
     """
     candidates = []
+    transparent_sizes = set()
+    for item in inventory.values():
+        if item.get("black_pixel") and item["mask_mean"] == 0:
+            transparent_sizes.update(item["large_sizes"])
     for xref, item in inventory.items():
         width, height = item["width"], item["height"]
         mask_mean = item.get("mask_mean")
         if not item["has_mask"] or mask_mean is None:
+            continue
+        if (item.get("black_pixel") and mask_mean == 255 and len(item["pages"]) >= 2
+                and transparent_sizes.intersection(item["large_sizes"])):
+            candidates.append(int(xref))
             continue
         if width < 100 or height < 60 or width * height < 20000:
             continue
@@ -480,6 +502,10 @@ def _loose_key(text: str) -> str:
 
 
 def _zone_ok(page, rect, location: str) -> bool:
+    if location not in ("header", "footer"):
+        return True
+    # Text extraction uses unrotated coordinates. Classify in the reader's view.
+    rect = rect * page.rotation_matrix
     page_rect = page.rect
     center_y = (rect.y0 + rect.y1) / 2
     if location == "header":
@@ -571,6 +597,57 @@ def _fuzzy_zone_hits(page, phrase: str, location: str):
     return hits
 
 
+def _matches_line(words, query, letters):
+    """Compare contiguous words within one PDF line, never across blocks or rows."""
+    import difflib
+    # Do not expand a short fragment, page number or punctuation to a full line.
+    if letters < 4:
+        return query == "".join(words)
+    low, high = len(query) * .82, len(query) * 1.20
+    keys = [re.sub(r"\d+", "#", word) for word in words]
+    for start in range(len(keys)):
+        candidate = ""
+        for end in range(start, len(keys)):
+            candidate += keys[end]
+            if len(candidate) > high:
+                break
+            if candidate == query:
+                return True
+            if len(candidate) < low or letters < 6 or len(query) > 256:
+                continue
+            score = difflib.SequenceMatcher(None, query, candidate, autojunk=False)
+            if score.quick_ratio() >= .86 and score.ratio() >= .86:
+                return True
+    return False
+
+
+def _page_lines(page):
+    # Retain the PDF's block and line IDs so adjacent columns stay separate.
+    lines = {}
+    for word in page.get_text("words"):
+        lines.setdefault(word[5:7], []).append(word)
+    result = []
+    for group in lines.values():
+        rect = fitz.Rect(min(w[0] for w in group), min(w[1] for w in group),
+                         max(w[2] for w in group), max(w[3] for w in group))
+        text = " ".join(w[4] for w in group)
+        keys = [_normalize_phrase_text(w[4]) for w in group]
+        result.append((rect, text, [k for k in keys if k]))
+    return result
+
+
+def _line_hits(page, lines, phrase, location):
+    query = _normalize_phrase_text(phrase)
+    if not query:
+        return []
+    letters = sum(c.isalpha() for c in query)
+    if letters >= 4:
+        query = re.sub(r"\d+", "#", query)
+    return [(rect, text) for rect, text, words in lines
+            if _zone_ok(page, rect, location)
+            and _matches_line(words, query, letters)]
+
+
 def phrase_hits(page, phrase: str, location: str = "any"):
     """[(rect, text_to_guard)]: exact matches first; for header/footer also similar text."""
     try:
@@ -644,99 +721,82 @@ def _skip_literal_string(data: bytes, start: int) -> Tuple[bytes, int]:
     return bytes(result), index
 
 
-def _pdf_tokens(data: bytes):
-    """Yield basic PDF content tokens without interpreting strings as operators."""
-    whitespace = b"\x00\x09\x0a\x0c\x0d\x20"
-    delimiters = b"()<>[]{}/%"
-    index = 0
-    length = len(data)
-    while index < length:
-        byte = data[index]
-        if byte in whitespace:
-            index += 1
-            continue
-        if byte == 37:  # comment
-            newline = data.find(b"\n", index + 1)
-            index = length if newline < 0 else newline + 1
-            continue
-        start = index
-        if byte == 40:  # literal string
-            value, index = _skip_literal_string(data, index)
-            yield ("string", value, start, index)
-            continue
-        if byte == 60:  # hex string or dictionary opener
-            if index + 1 < length and data[index + 1] == 60:
-                index += 2
-                yield ("delimiter", b"<<", start, index)
-                continue
-            end = data.find(b">", index + 1)
-            if end < 0:
-                end = length
-            raw_hex = re.sub(rb"\s+", b"", data[index + 1:end])
-            if len(raw_hex) % 2:
-                raw_hex += b"0"
-            try:
-                value = bytes.fromhex(raw_hex.decode("ascii"))
-            except Exception:
-                value = b""
-            index = min(end + 1, length)
-            yield ("string", value, start, index)
-            continue
-        if byte == 62 and index + 1 < length and data[index + 1] == 62:
-            index += 2
-            yield ("delimiter", b">>", start, index)
-            continue
-        if byte in b"[]{}":
-            index += 1
-            yield ("delimiter", bytes([byte]), start, index)
-            continue
-        if byte == 47:  # PDF name: skip the whole name, not any letters within it
-            index += 1
-            while index < length and data[index] not in whitespace + delimiters:
-                index += 1
-            yield ("name", data[start:index], start, index)
-            continue
-        while index < length and data[index] not in whitespace + delimiters:
-            index += 1
-        if index == start:
-            index += 1
-            yield ("other", data[start:index], start, index)
-        else:
-            yield ("word", data[start:index], start, index)
+# Keep names, comments and strings intact so that embedded BT / ET cannot
+# become operators. Scan in native regex code instead of walking every byte.
+_TEXT_TOKEN = re.compile(
+    rb"%[^\r\n]*|/[^()\x00\t\n\f\r <>\[\]{}/%]*|<<"
+    rb"|\(([^()\\]*)\)|(\()|<([^>]*)>"
+    rb"|([^()\x00\t\n\f\r <>\[\]{}/%]+)"
+)
+_OPERATOR = re.compile(rb"""[A-Za-z]+|['"]""")
 
 
-def _shown_text_objects(content: bytes):
-    """Yield BT...ET bounds and displayed strings in one tokenization pass."""
+def _shown_text_objects(content: bytes, *, with_ranges=False):
+    """Yield BT...ET bounds, displayed strings and optionally their byte ranges."""
     start = None
-    pending = []
-    shown = []
-    for kind, value, token_start, token_end in _pdf_tokens(content):
-        if kind == "word" and value == b"BT":
-            start = token_start
-            pending, shown = [], []
-        elif start is None:
-            continue
-        elif kind == "word" and value == b"ET":
-            if shown:
-                yield start, token_end, shown
-            start = None
-        elif kind == "string":
-            pending.append(value)
-        elif kind == "word" and re.fullmatch(rb"[A-Za-z]+|['\"]", value):
-            if value in (b"Tj", b"TJ", b"'", b'"'):
-                shown.extend(pending)
-            pending = []
+    pending, shown = [], []
+    pending_ranges, ranges = [], []
+    tokens = _TEXT_TOKEN.finditer(content)
+    while (token := next(tokens, None)) is not None:
+        kind = token.lastindex
+        if kind == 2:
+            # Nested or escaped literal. Resume only after its closing ')'.
+            value, end = _skip_literal_string(content, token.start())
+            tokens = _TEXT_TOKEN.finditer(content, end)
+            if start is not None:
+                pending.append(value)
+                pending_ranges.append((token.start(), end))
+        elif kind == 4:
+            word = token[4]
+            if word == b"BI":
+                # Inline pixels can contain arbitrary operators, even a false
+                # EI. Leave the remainder to MuPDF's guarded redaction path.
+                return
+            if word == b"BT":
+                start = token.start()
+                pending, shown = [], []
+                pending_ranges, ranges = [], []
+            elif start is not None and word == b"ET":
+                if shown:
+                    if with_ranges:
+                        yield start, token.end(), shown, ranges
+                    else:
+                        yield start, token.end(), shown
+                start = None
+            elif pending and start is not None and _OPERATOR.fullmatch(word):
+                if word in (b"Tj", b"TJ", b"'", b'"'):
+                    shown.extend(pending)
+                    ranges.extend(pending_ranges)
+                pending = []
+                pending_ranges = []
+        elif start is not None and kind == 1:
+            pending.append(token[1])
+            pending_ranges.append(token.span())
+        elif start is not None and kind == 3:
+            pending_ranges.append(token.span())
+            digits = b"".join(token[3].split())
+            try:
+                pending.append(bytes.fromhex((digits + b"0" * (len(digits) % 2)).decode("ascii")))
+            except ValueError:
+                pending.append(b"")
 
 
 def _text_strings_match_phrase(strings: List[bytes], targets: set) -> bool:
     """Decode each candidate once for all requested watermark phrases."""
     joined = b"".join(strings)
     for encoding in ("utf-16-be", "utf-16-le", "utf-8-sig", "cp1252", "latin-1"):
-        decoded = joined.decode(encoding, errors="ignore")
+        # Dropping undecodable bytes can turn a longer word into a match.
+        try:
+            decoded = joined.decode(encoding)
+        except UnicodeDecodeError:
+            continue
         if _normalize_phrase_text(decoded) in targets:
             return True
         if len(strings) > 1:
-            parts = "".join(part.decode(encoding, errors="ignore") for part in strings)
+            try:
+                parts = "".join(part.decode(encoding) for part in strings)
+            except UnicodeDecodeError:
+                continue
             if parts != decoded and _normalize_phrase_text(parts) in targets:
                 return True
     return False
@@ -761,9 +821,16 @@ def remove_standalone_watermark_text_objects(page, phrases: List[str]) -> int:
         return 0
 
     removals: List[Tuple[int, int]] = []
-    for start, end, shown in _shown_text_objects(content):
-        if _text_strings_match_phrase(shown, targets):
-            removals.append((start, end))
+    # Repeated glyph runs are common in equations. Keep the cache page-local.
+    matches = {}
+    removed = 0
+    for _, _, shown, ranges in _shown_text_objects(content, with_ranges=True):
+        key = tuple(shown)
+        if key not in matches:
+            matches[key] = _text_strings_match_phrase(shown, targets)
+        if matches[key]:
+            removals.extend(ranges)
+            removed += 1
 
     if not removals:
         return 0
@@ -772,7 +839,9 @@ def remove_standalone_watermark_text_objects(page, phrases: List[str]) -> int:
     cursor = 0
     for start, end in removals:
         updated.extend(content[cursor:start])
-        updated.extend(b"\n")
+        # Font, color and other graphics state can outlive ET. Replace only
+        # displayed strings, keeping operators and their argument counts intact.
+        updated.extend(b"()")
         cursor = end
     updated.extend(content[cursor:])
 
@@ -782,7 +851,7 @@ def remove_standalone_watermark_text_objects(page, phrases: List[str]) -> int:
         document.update_object(new_xref, "<<>>")
         document.update_stream(new_xref, bytes(updated))
         page.set_contents(new_xref)
-        return len(removals)
+        return removed
     except Exception:
         # Leave the page unchanged if its content stream cannot be safely rewritten.
         return 0
@@ -1049,6 +1118,8 @@ def analyze_pdf(
     header_phrases: Optional[List[str]] = None,
     footer_phrases: Optional[List[str]] = None,
     status: Optional[Callable[[str], None]] = None,
+    whole_margin_lines: bool = False,
+    whole_watermark_lines: bool = False,
 ) -> str:
     doc = open_pdf(path, password)
     try:
@@ -1092,7 +1163,11 @@ def analyze_pdf(
         ]
         for group_label, group_phrases, location in phrase_groups:
             for phrase in group_phrases:
-                found = sum(len(find_phrase_rects(page, phrase, location)) for page in doc)
+                whole = whole_watermark_lines if location == "any" else whole_margin_lines
+                if whole:
+                    found = sum(len(_line_hits(page, _page_lines(page), phrase, location)) for page in doc)
+                else:
+                    found = sum(len(find_phrase_rects(page, phrase, location)) for page in doc)
                 phrase_lines.append(f"  • {phrase!r} [{group_label}]: {found} text match(es)")
         lines = [
             f"File: {Path(path).name}",
@@ -1275,8 +1350,10 @@ def _remove_image_layers(doc, options):
         if item is None:
             continue
         try:
-            first_page_index = min(item["page_indices"])
-            doc[first_page_index].delete_image(image_xref)
+            # Keep every /Do reference valid without encoding a replacement
+            # pixel whose alpha mask can turn opaque on a later PDF rewrite.
+            doc.update_object(image_xref, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources <<>> >>")
+            doc.update_stream(image_xref, b"q Q")
             removed_image_xrefs.append(image_xref)
         except Exception:
             failed_image_xrefs.append(image_xref)
@@ -1305,9 +1382,12 @@ def _clean_page_content(page, options):
     # Prefer deleting a standalone watermark text object from the page stream.
     # This removes the watermark without redacting a rectangle over body text.
     if options.watermark_phrases:
-        watermark_objects_removed += remove_standalone_watermark_text_objects(
-            page, options.watermark_phrases
-        )
+        targets = options.watermark_phrases
+        if options.whole_watermark_lines:
+            original_lines = _page_lines(page)
+            targets = [text for phrase in targets
+                       for _, text in _line_hits(page, original_lines, phrase, "any")]
+        watermark_objects_removed += remove_standalone_watermark_text_objects(page, targets)
 
     # If a phrase is still present, only use rectangle-based redaction when
     # its rectangle does not intersect other selectable text. This prevents a
@@ -1320,11 +1400,23 @@ def _clean_page_content(page, options):
     )
     matched_rects = {}
     skipped_here = set()
+    lines = None
     for category, phrase, location in phrase_jobs:
-        hits = _fuzzy_zone_hits(page, phrase, location) if category == "custom" else phrase_hits(page, phrase, location)
+        whole = (options.whole_watermark_lines if category == "watermark" else
+                 options.whole_margin_lines and category in ("header", "footer"))
+        if whole:
+            if lines is None:
+                lines = _page_lines(page)
+            hits = _line_hits(page, lines, phrase, location)
+        elif category == "custom":
+            hits = _fuzzy_zone_hits(page, phrase, location)
+        else:
+            hits = phrase_hits(page, phrase, location)
         for rect, guard_text in hits:
             key = tuple(round(value, 2) for value in (rect.x0, rect.y0, rect.x1, rect.y1))
-            if _rect_overlaps_other_content(page, rect, guard_text, check_graphics=(category == "watermark")):
+            # Another line may contain the same words. Protect it by geometry too.
+            overlap = whole and any(other is not rect and rect.intersects(other) for other, _, _ in lines)
+            if overlap or _rect_overlaps_other_content(page, rect, guard_text, check_graphics=(category == "watermark")):
                 skip_key = (category, key)
                 if skip_key not in skipped_here:
                     skipped_here.add(skip_key)
@@ -1410,6 +1502,19 @@ def _clean_page_content(page, options):
 # reachable even after a non-incremental save. Clear those links before collecting
 # unreachable objects. Do not remove current page text, links or form values.
 _HISTORY_KEYS = {"PieceInfo", "Metadata", "LastModified", "CreationDate", "ModDate", "AF", "Thumb"}
+_HISTORY_NAME = re.compile(r"#|/(?:FT|" + "|".join(sorted(_HISTORY_KEYS)) + ")")
+
+
+def _history_objects(doc):
+    """Skip dictionary expansion only for plain structure tags without history keys."""
+    for xref in range(1, doc.xref_length()):
+        # Tagged documents can have a structure element per word. Reading all
+        # keys separately is costly in WebAssembly. Fall back on escaped names,
+        # indirect types or any potentially relevant key, including /FT.
+        obj = doc.xref_object(xref, compressed=True)
+        if (obj.startswith("<</Type/StructElem/") and not _HISTORY_NAME.search(obj)):
+            continue
+        yield xref, set(doc.xref_get_keys(xref))
 
 
 def _strip_pdf_history(doc, reset_id=True):
@@ -1425,8 +1530,7 @@ def _strip_pdf_history(doc, reset_id=True):
         doc.xref_set_key(catalog, key, "null")
     if doc.xref_get_key(catalog, "PageMode")[1] == "/UseAttachments":
         doc.xref_set_key(catalog, "PageMode", "/UseNone")
-    for xref in range(1, doc.xref_length()):
-        keys = set(doc.xref_get_keys(xref))
+    for xref, keys in _history_objects(doc):
         for key in keys & _HISTORY_KEYS:
             doc.xref_set_key(xref, key, "null")
         if doc.xref_get_key(xref, "Type")[1] == "/Annot":
@@ -1437,7 +1541,7 @@ def _strip_pdf_history(doc, reset_id=True):
                 record_keys.add("T")  # On widgets /T is the live field name.
             for key in keys & record_keys:
                 doc.xref_set_key(xref, key, "null")
-        if doc.xref_get_key(xref, "FT")[1] == "/Sig":
+        if "FT" in keys and doc.xref_get_key(xref, "FT")[1] == "/Sig":
             # A signature refers to the old file bytes and cannot survive a rewrite.
             doc.xref_set_key(xref, "V", "null")
     doc.xref_set_key(-1, "Info", "null")
@@ -1447,7 +1551,10 @@ def _strip_pdf_history(doc, reset_id=True):
 
 def _save_history_free(doc, destination):
     """Publish only a verified full rewrite; never expose a partial export."""
-    save_args = dict(incremental=False, garbage=3, clean=True,
+    # Level 2 still discards unreachable objects and compacts the xref table.
+    # Level 3 additionally compares object pairs, quadratic on large tagged PDFs.
+    garbage = 2 if doc.xref_length() > 4096 else 3
+    save_args = dict(incremental=False, garbage=garbage, clean=True,
                      deflate=True, encryption=fitz.PDF_ENCRYPT_NONE,
                      no_new_id=False, preserve_metadata=False)
     encrypted_source = doc.xref_get_key(-1, "Encrypt")[0] != "null"
@@ -1474,6 +1581,8 @@ def _save_history_free(doc, destination):
                 raise RuntimeError("The exported PDF still contains embedded files.")
             for image_xref in range(1, check.xref_length()):
                 try:
+                    if not check.xref_is_stream(image_xref):
+                        continue
                     subtype_kind, subtype_value = check.xref_get_key(image_xref, "Subtype")
                     if subtype_kind != "name" or subtype_value != "/Image":
                         continue
@@ -1491,8 +1600,8 @@ def _save_history_free(doc, destination):
                     # The processing report separately lists formats or objects
                     # that could not be verified without changing their content.
                     pass
-            for xref in range(1, check.xref_length()):
-                for key in set(check.xref_get_keys(xref)) & _HISTORY_KEYS:
+            for xref, keys in _history_objects(check):
+                for key in keys & _HISTORY_KEYS:
                     if check.xref_get_key(xref, key)[0] != "null":
                         raise RuntimeError("The exported PDF still contains an editing-history record.")
         os.replace(str(staged), str(destination))
@@ -1866,6 +1975,8 @@ def _options_from_job(o):
         remove_metadata=True,
         top_percent=float(o.get("top", 0)),
         bottom_percent=float(o.get("bottom", 0)),
+        whole_margin_lines=o.get("whole_margin_lines") is True,
+        whole_watermark_lines=o.get("whole_watermark_lines") is True,
         watermark_phrases=parse_phrases(o.get("watermark", "")),
         custom_text_phrases=parse_phrases(o.get("custom_text", "")),
         header_phrases=parse_phrases(o.get("header", "")),
@@ -1886,14 +1997,15 @@ def run_job(job_json: str) -> str:
     kind = job["kind"]
     pw = job.get("password", "")
     if kind == "analyze":
-        text = analyze_pdf(
-            job["input"], parse_phrases(job.get("watermark", "")), pw,
-            parse_phrases(job.get("header", "")), parse_phrases(job.get("footer", "")),
-            status=_emit,
-        )
-        options = _options_from_job(job.get("options", {
+        options = _options_from_job({
             "watermark": job.get("watermark", ""), "header": job.get("header", ""), "footer": job.get("footer", ""),
-        }))
+            **job.get("options", {}),
+        })
+        text = analyze_pdf(
+            job["input"], options.watermark_phrases, pw, options.header_phrases, options.footer_phrases,
+            status=_emit, whole_margin_lines=options.whole_margin_lines,
+            whole_watermark_lines=options.whole_watermark_lines,
+        )
         details = preview_cleanup(job["input"], options, pw, status=_emit)
         return json.dumps({"ok": True, "report": text, "details": details})
     if kind == "unlock":

@@ -27,11 +27,12 @@ test('legacy Android replies accept native messages and preserve JSON as data', 
   assert.equal(replies[0].data.name, value.data.name);
 });
 
-function textPdf({ rich = false, pages = 1 } = {}) {
+function textPdf({ rich = false, pages = 1, rotation = 0 } = {}) {
   const stream = 'BT /F1 24 Tf 60 660 Td (Alpha) Tj 200 0 Td (Bravo) Tj 200 0 Td (Charlie) Tj -400 -200 Td (Delta Echo Foxtrot) Tj ET';
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
     `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  if (rotation) objects[2] = objects[2].replace('/MediaBox', '/Rotate ' + rotation + ' /MediaBox');
   if (rich) {
     objects[0] = '<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 9 0 R] >> >> >>';
     objects[2] = objects[2].replace('/Contents 4 0 R', '/Annots [7 0 R 8 0 R] /Contents 4 0 R');
@@ -61,7 +62,10 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
     catch { res.writeHead(404); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox'] });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 412, height: 915 }, hasTouch: true });
@@ -166,7 +170,7 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
   });
   await t.test('home artwork follows themes until a picture is pinned', async () => {
     await page.click('#m-settings');
-    for (const [theme, picture] of [['Soap', 'soap'], ['Eraser', 'eraser'], ['Dark', 'night']]) {
+    for (const [theme, picture] of [['Soap', 'soap'], ['Eraser', 'eraser'], ['Dark', 'night'], ['Midnight', 'midnight'], ['Sepia', 'sepia'], ['Light', 'ridge']]) {
       await page.getByRole('radio', { name: theme, exact: true }).click();
       assert.equal(await page.getAttribute('html', 'data-picture'), picture);
     }
@@ -374,6 +378,34 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
     const bytes = await page.evaluate(async () => Array.from(new Uint8Array((await window.engineRpc('get', { path: window.analysisRequest.input })).buffer)));
     assert.deepEqual(bytes, Array.from(richPdf));
   });
+  await t.test('whole-line watermark typo removes the line in both preview and export', async () => {
+    const result = await page.evaluate(async () => {
+      const input = window.analysisRequest.input;
+      const options = {watermark:'Foxtrott', whole_watermark_lines:true, remove_image_watermarks:false};
+      const output = '/out/line-check.pdf';
+      const preview = await window.engineRpc('job', {job:{kind:'analyze',input,options}});
+      await window.engineRpc('job', {job:{kind:'clean',input,output,options}});
+      const words = JSON.parse((await window.engineRpc('words',{path:output,page:0})).json);
+      return {affected:preview.details.text.items.map(item=>item.text).join(' '),
+        kept:words.lines.flatMap(line=>line[4].map(w=>w[4]))};
+    });
+    assert.match(result.affected,/Delta Echo Foxtrot/);
+    assert.deepEqual(result.kept,['Alpha','Bravo','Charlie']);
+  });
+  await t.test('rotated footer uses the visible bottom in preview and export', async () => {
+    const result = await page.evaluate(async bytes => {
+      const input = '/in/rotated.pdf', output = '/out/rotated.pdf';
+      await window.engineRpc('put', {path:input, buffer:new Uint8Array(bytes).buffer});
+      const options = {footer:'Alpha', header:'Bravo'};
+      const preview = await window.engineRpc('job', {job:{kind:'analyze',input,options}});
+      await window.engineRpc('job', {job:{kind:'clean',input,output,options}});
+      const words = JSON.parse((await window.engineRpc('words',{path:output,page:0})).json);
+      return {removed:preview.details.text.items.map(item=>item.text),
+        kept:words.lines.flatMap(line=>line[4].map(w=>w[4])).sort()};
+    }, Array.from(textPdf({rotation:180})));
+    assert.deepEqual(result.removed,['Alpha']);
+    assert.deepEqual(result.kept,['Bravo','Charlie','Delta','Echo','Foxtrot']);
+  });
   await t.test('batch analysis honors individual PDF settings and identifies the affected file', async () => {
     await page.keyboard.press('Escape');
     await page.locator('#batch-input').setInputFiles(['analysis-A.pdf', 'analysis-B.pdf'].map(name => ({ name, mimeType: 'application/pdf', buffer: richPdf })));
@@ -498,7 +530,7 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
     }
     await page.locator('#upd-top').click();
     assert(await page.locator('#card-update').isVisible());
-    assert.deepEqual(await page.locator('.settings > section h2').allTextContents(), ['Saved PDF passwords', 'Appearance', 'Lighter visuals', 'App updates', 'Credits', 'Responsible use']);
+    assert.deepEqual(await page.locator('.settings-stack > section h2').allTextContents(), ['Appearance', 'Lighter visuals', 'Responsible use', 'Saved PDF passwords', 'App updates', 'Credits']);
     assert.equal(await page.locator('#opt-autoupd, #upd-notes').count(), 0);
     await page.locator('#upd-check').click();
     assert.equal(await page.evaluate(() => window.updateChecks), 1);
@@ -578,6 +610,98 @@ test('PDF viewer interactions (real bundled PDF engine; simulated Android clipbo
     assert.equal(await page.innerText('#mc-title'), '1 of 2 saved');
     assert.match(await page.innerText('#mc-text'), /first.pdf/);
     assert.match(await page.innerText('#batch-list'), /Storage full/);
+  });
+  await t.test('27 encrypted PDFs accept an editable filename list and clear it on close', async () => {
+    await page.reload();
+    await page.waitForSelector('#app:not([hidden])', {timeout:60000});
+    await page.click('#m-settings');
+    await page.getByRole('radio', {name:'Dark',exact:true}).click();
+    for (const [width,height] of [[1440,920],[960,600],[844,390],[320,640],[412,915]]) {
+      await page.setViewportSize({width,height});
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      if (process.env.UI_SCREENSHOTS_DIR && [1440,412].includes(width))
+        await page.screenshot({path:path.join(process.env.UI_SCREENSHOTS_DIR,'layout-'+width+'.png'),fullPage:true});
+    }
+    await page.click('#back-btn');
+    assert.equal(await page.locator('.plane').count(),0);
+    const source=fs.readFileSync(path.join(__dirname,'fixtures/history-encrypted.pdf'));
+    const names=Array.from({length:27},(_,i)=> (i+1)+'.Report-2026.'+(i+1)+'.pdf');
+    names.splice(0,2,'Report.pdf','1.Report.pdf');
+    const math=(n,kind)=>n+'.-ArtofCE-Advanced-Mathematical-Concepts-'+kind+'-132-CEMAR27.pdf';
+    names.splice(2,4,math(14,'Questionnaire'),math(14,'AnswerKey'),math(15,'Questionnaire'),math(15,'AnswerKey'));
+    await page.setInputFiles('#batch-input',names.map((name,i)=>({
+      name,mimeType:'application/pdf',buffer:Buffer.concat([source,Buffer.from('\n% list '+i)])
+    })));
+    await page.click('#mc-ok');
+    const box=page.locator('#bpw-import');
+    const toggle=page.locator('#bpw-toggle');
+    await toggle.waitFor({timeout:60000});
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    assert.equal(await box.isVisible(),false);
+    assert.equal(await page.locator('#bpw-add + #bpw-toggle').count(),1);
+    await toggle.click();
+    await box.waitFor({timeout:60000});
+    const filledNames=()=>page.locator('.bpw-main').evaluateAll(rows=>Object.fromEntries(
+      rows.filter(r=>r.querySelector('input').value).map(r=>[r.querySelector('span').textContent,r.querySelector('input').value])
+    ));
+    await box.fill('15 Advanced Mathematical Concepts Answer Key = ans:15\n\n \n14 ArtofCE Advanced Mathematical Concepts Questionaire 132 CEMAR27.pdf\n\nq14!\n\n\n15 Questionnaire = q15');
+    assert.deepEqual(await filledNames(),{[math(15,'AnswerKey')]:'ans:15',[math(14,'Questionnaire')]:'q14!',[math(15,'Questionnaire')]:'q15'});
+    await box.fill('14 Advanced Math Concepts Questionnaire = sample\n\n15 Math Answer Key - a:b=c!');
+    assert.deepEqual(await filledNames(),{[math(14,'Questionnaire')]:'sample',[math(15,'AnswerKey')]:'a:b=c!'});
+    await box.fill('16 Advanced Mathematical Concepts Answer Key = wrong\nQuestionnaire = ambiguous\n15 Advanced Mathematical Concepts = ambiguous');
+    assert.deepEqual(await filledNames(),{});
+    for (const [width,height] of [[844,390],[320,640],[1440,920],[412,915]]) {
+      await page.setViewportSize({width,height});
+      assert(await page.locator('#modal-bpw .sheet-body').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      if (process.env.UI_SCREENSHOTS_DIR && [412,1440].includes(width)) {
+        await box.scrollIntoViewIfNeeded();
+        await page.screenshot({path:path.join(process.env.UI_SCREENSHOTS_DIR,'password-list-'+width+'.png')});
+      }
+    }
+    await box.fill('Report.pdf\n\n   \nPassword: first\n\n\n1.Report.pdf = second');
+    await toggle.click();
+    assert.equal(await box.isVisible(),false);
+    assert.equal(await page.locator('.bpw-main input').evaluateAll(inputs=>inputs.filter(i=>i.value).length),2);
+    await toggle.click();
+    await box.fill('Report.pdf = first\n1.Report.pdf = second');
+    assert.deepEqual(await page.locator('.bpw-main').evaluateAll(rows=>Object.fromEntries(
+      rows.filter(r=>r.querySelector('input').value).map(r=>[r.querySelector('span').textContent,r.querySelector('input').value])
+    )),{'Report.pdf':'first','1.Report.pdf':'second'});
+    await box.fill('');
+    await page.evaluate(()=>{ window.AndroidBridge.pastePasswordText=()=> 'Report.pdf = native'; });
+    await page.click('#bpw-paste-list');
+    assert.equal(await box.inputValue(),'Report.pdf = native');
+    await page.evaluate(()=>{ window.AndroidBridge.pastePasswordText=()=> ' spaced '; });
+    await page.click('#bpw-paste');
+    assert.equal(await page.locator('#bpw-all').inputValue(),' spaced ');
+    await page.locator('#bpw-all').fill('');
+    await page.evaluate(()=>{ delete window.AndroidBridge.pastePasswordText; });
+    await box.fill('');
+    const text=names.map(n=>n+' = fixture-reader').join('\n');
+    await page.evaluate(value=>Object.defineProperty(navigator,'clipboard',{value:{readText:async()=>value}}),text);
+    await page.click('#bpw-paste-list');
+    await page.waitForFunction(()=>document.querySelector('#bpw-report').textContent.startsWith('27 of 27'));
+    assert.equal(await box.inputValue(),text);
+    const fields=page.locator('.bpw-main input');
+    assert.deepEqual(await fields.evaluateAll(inputs=>inputs.map(i=>i.value)),Array(27).fill('fixture-reader'));
+    await fields.first().fill('manual');
+    await box.fill('Unknown.pdf - test');
+    assert.equal(await fields.first().inputValue(),'manual');
+    assert.equal(await fields.last().inputValue(),'');
+    await fields.first().fill('');
+    assert.match(await page.innerText('#bpw-report'), /^0 of 27/);
+    await box.fill('Report.pdf = fixture-reader\n1.Report.pdf = wrong');
+    await page.click('#bpw-ok');
+    await page.waitForFunction(()=>!document.querySelector('#bpw-ok').disabled &&
+      document.querySelectorAll('.bpw-main input:disabled').length===1, null, {timeout:30000});
+    await box.fill('Report.pdf = fixture-reader');
+    assert.match(await page.innerText('#bpw-report'), /^0 of 26 PDFs filled\. Press/);
+    assert.equal(await page.locator('.bpw-main input:enabled').evaluateAll(inputs=>inputs.some(i=>i.value)),false);
+    await box.fill(text);
+    await page.click('#bpw-ok');
+    await page.waitForSelector('#modal-bpw',{state:'hidden',timeout:60000});
+    assert.equal(await box.inputValue(),'');
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
   });
   await t.test('no uncaught page errors', () => assert.deepEqual(errors, []));
 });

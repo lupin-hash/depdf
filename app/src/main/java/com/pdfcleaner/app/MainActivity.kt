@@ -344,6 +344,16 @@ class MainActivity : BridgeActivity() {
 
     /** Exposed to the page as window.AndroidBridge. */
     inner class Bridge {
+        /** WebView denies navigator.clipboard.readText. Read plain text only on Paste. */
+        @JavascriptInterface
+        fun pastePasswordText(): String? = try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip
+            if (clip == null || clip.itemCount == 0) "" else clip.getItemAt(0).text?.toString().orEmpty()
+        } catch (_: SecurityException) {
+            null
+        }
+
         /** Explicit user copies go directly to Android's system clipboard. */
         @JavascriptInterface
         fun copyText(text: String): Boolean = try {

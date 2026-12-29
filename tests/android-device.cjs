@@ -23,14 +23,15 @@ async function run(){
   let socket;
   try{
     const page=await wait(async()=>(await (await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(10000)})).json())
-      .find(item=>item.url.startsWith("https://appassets.androidplatform.net/")));
+      .find(item=>item.url.startsWith("https://appassets.androidplatform.net/") &&
+        (!item.description || JSON.parse(item.description).attached !== false)));
     socket=new WebSocket(page.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/,"ws://127.0.0.1:"+port));
     await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject});
     let id=0;
     function evaluate(expression){
       return new Promise((resolve,reject)=>{
         const seq=++id;
-        const timer=setTimeout(()=>reject(Error("WebView did not respond")),30000);
+        const timer=setTimeout(()=>reject(Error("WebView did not respond")),90000);
         socket.onmessage=event=>{
           const msg=JSON.parse(event.data);if(msg.id!==seq)return;
           clearTimeout(timer);
@@ -54,6 +55,34 @@ async function run(){
     await evaluate("document.querySelector('#btn-analyze').click()");
     await wait(()=>evaluate("!!document.querySelector('#modal-analysis:not([hidden])')"));
     console.log("Android password rejection, unlock, preview and analysis passed");
+    // Use distinct bytes so the unlocked single-file cache cannot skip the dialog.
+    await evaluate(`(()=>{
+      document.querySelector('#modal-analysis [data-close]').click();
+      const d=new DataTransfer(), bytes=Uint8Array.from(atob('${fixture}'),c=>c.charCodeAt(0));
+      for(const name of ['14.-Math-Questionnaire.pdf','15.-Math-AnswerKey.pdf']){
+        d.items.add(new File([bytes,'\\n% '+name],name,{type:'application/pdf'}));
+      }
+      const input=document.querySelector('#batch-input');
+      input.files=d.files;input.dispatchEvent(new Event('change'));
+    })()`);
+    await wait(()=>evaluate("!!document.querySelector('#modal-bpw:not([hidden])')"));
+    assert.equal(await evaluate("document.querySelector('#bpw-panel').hidden"),true);
+    // Android grants clipboard reads only while our app has focus.
+    console.log("Waiting for the password dialog to have clipboard focus");
+    await wait(()=>evaluate("document.hasFocus()"),240000);
+    await evaluate("document.querySelector('#bpw-toggle').click();AndroidBridge.copyText('14 Math Questionaire = test\\n\\n \\n15 Math Answer Key.pdf\\n\\nPassword: wrong');document.querySelector('#bpw-paste-list').click()");
+    await wait(()=>evaluate("document.querySelector('#bpw-report').textContent.startsWith('2 of 2')"));
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.bpw-main input'), field=>field.value).sort()"),["test","wrong"]);
+    console.log("Both close filename matches populated the password fields");
+    await evaluate("document.querySelector('#bpw-ok').click()");
+    await wait(()=>evaluate("!document.querySelector('#bpw-ok').disabled && document.querySelectorAll('.bpw-main input:disabled').length===1"));
+    await wait(()=>evaluate("document.hasFocus()"),240000);
+    await evaluate("AndroidBridge.copyText('test');document.querySelector('#bpw-paste').click()");
+    await wait(()=>evaluate("document.querySelector('#bpw-all').value==='test'"));
+    await evaluate("document.querySelector('#bpw-ok').click()");
+    await wait(()=>evaluate("document.querySelector('#modal-bpw').hidden"));
+    assert.equal(await evaluate("document.querySelector('#bpw-import').value.length + document.querySelector('#bpw-all').value.length"),0);
+    console.log("Android native list paste, partial unlock, shared password paste and clearing passed");
   }finally{
     socket?.close();
     adb("forward","--remove","tcp:"+port);

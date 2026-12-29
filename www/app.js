@@ -13,7 +13,7 @@
   const LITE_AUTO = (navigator.deviceMemory || 8) <= 2 || (navigator.hardwareConcurrency || 8) <= 4;
   const DEFAULTS = {
     top: "0", bottom: "0", regions: "", v: 3,
-    header: "", footer: "",
+    header: "", footer: "", wholeMargins: false, wholeWatermarks: false,
     watermark: "", customText: "", imgWm: true, xrefs: "",
     meta: true, annots: false, links: false, extras: true, hidden: false,
     theme: "system", accent: 0, lite: LITE_AUTO,
@@ -25,6 +25,7 @@
     app: $("#app"), bar: $("#actionbar"), pill: $("#pill"), pillText: $("#pill-text"),
     fileInput: $("#file-input"), batchInput: $("#batch-input"),
     top: $("#top"), topRange: $("#top-range"), bottom: $("#bottom"), bottomRange: $("#bottom-range"), regions: $("#regions"),
+    wholeMargins: $("#whole-margin-lines"), wholeWatermarks: $("#whole-watermark-lines"),
     header: $("#header-text"), footer: $("#footer-text"), watermark: $("#watermark"), customText: $("#custom-text"), imgWm: $("#img-wm"), xrefs: $("#xrefs"),
     meta: $("#opt-meta"), annots: $("#opt-annots"), links: $("#opt-links"), extras: $("#opt-extras"), hidden: $("#opt-hidden"),
     reset: $("#reset-btn"),
@@ -279,6 +280,7 @@
     return {
       top: el.top.value, bottom: el.bottom.value, regions: el.regions.value,
       header: el.header.value, footer: el.footer.value,
+      wholeMargins: el.wholeMargins.checked, wholeWatermarks: el.wholeWatermarks.checked,
       watermark: el.watermark.value, customText: el.customText.value, imgWm: el.imgWm.checked, xrefs: el.xrefs.value,
       meta: el.meta.checked, annots: el.annots.checked, links: el.links.checked, extras: el.extras.checked, hidden: el.hidden.checked,
       lite: el.lite.checked,
@@ -294,6 +296,7 @@
   function applySettings(s) {
     el.top.value = s.top; el.bottom.value = s.bottom; el.regions.value = s.regions;
     el.header.value = s.header; el.footer.value = s.footer;
+    el.wholeMargins.checked = !!s.wholeMargins; el.wholeWatermarks.checked = !!s.wholeWatermarks;
     el.watermark.value = s.watermark; el.customText.value = s.customText || ""; el.imgWm.checked = !!s.imgWm; el.xrefs.value = s.xrefs;
     resizeCustomTextField();
     el.meta.checked = true; el.annots.checked = !!s.annots; el.links.checked = !!s.links; el.extras.checked = true; el.hidden.checked = !!s.hidden; el.lite.checked = !!s.lite; applyLite();
@@ -332,7 +335,7 @@
     r.addEventListener("input", () => { t.value = String(r.value); syncRange(t, r); renderOverlay(); persist(); });
     t.addEventListener("input", () => { syncRange(t, r); renderOverlay(); persist(); });
   });
-  [el.regions, el.header, el.footer, el.watermark, el.customText, el.xrefs, el.imgWm, el.meta, el.annots, el.links, el.extras, el.hidden, el.lite].forEach((n) =>
+  [el.regions, el.header, el.footer, el.wholeMargins, el.wholeWatermarks, el.watermark, el.customText, el.xrefs, el.imgWm, el.meta, el.annots, el.links, el.extras, el.hidden, el.lite].forEach((n) =>
     n.addEventListener("input", () => { persist(); if (n === el.regions) renderOverlay(); if (n === el.xrefs) renderXrefChips(); if (n === el.customText) resizeCustomTextField(); })
   );
   el.reset.addEventListener("click", () => { applySettings(DEFAULTS); persist(); toast("Settings reset to defaults"); });
@@ -346,6 +349,7 @@
     if (top + bottom >= 100) throw new Error("Top/header and bottom/footer bands together must cover less than 100% of a page.");
     return {
       remove_metadata: true, top, bottom,
+      whole_margin_lines: el.wholeMargins.checked, whole_watermark_lines: el.wholeWatermarks.checked,
       watermark: el.watermark.value, custom_text: el.customText.value, header: el.header.value, footer: el.footer.value,
       regions: el.regions.value, remove_image_watermarks: el.imgWm.checked, xrefs: el.xrefs.value,
       remove_annotations: el.annots.checked, remove_links: el.links.checked, remove_extras: true,
@@ -1401,8 +1405,11 @@
   function applyAppearance() {
     const t = effectiveTheme(), root = document.documentElement;
     root.dataset.theme = t;
-    const linked = { soap: "soap", eraser: "eraser", dark: "night", midnight: "night" }[t] || "ridge";
+    const linked = { soap: "soap", eraser: "eraser", dark: "night", midnight: "midnight", sepia: "sepia" }[t] || "ridge";
     root.dataset.picture = look.picture === "auto" ? linked : look.picture;
+    $("#picture-status").textContent = look.picture === "auto"
+      ? "Follows appearance. Select a picture to keep it across themes."
+      : "Fixed across themes. Choose Match theme to follow appearance again.";
     const pictures = $("#picture-list");
     if (!pictures.childElementCount) {
       for (const [key, label] of PICTURES) {
@@ -1787,9 +1794,9 @@
     const a = parseRegionsLenient(el.regions.value).length;
     $("#draw-state").textContent = state.drawing ? "Active" : a ? a + (a > 1 ? " areas" : " area") : "Draw on the page";
     const tx = [el.header, el.footer].filter((x) => x.value.trim()).length;
-    $("#o-text-s").textContent = tx ? tx + " set" : "None";
+    $("#o-text-s").textContent = tx ? tx + (el.wholeMargins.checked ? " set · Whole lines" : " set") : "None";
     const wm = el.watermark.value.split(";").filter((x) => x.trim()).length + (el.xrefs.value.trim() ? 1 : 0) + (el.imgWm.checked ? 1 : 0);
-    $("#o-wm-s").textContent = wm ? wm + " on" : "None";
+    $("#o-wm-s").textContent = wm ? wm + (el.wholeWatermarks.checked && el.watermark.value.trim() ? " on · Whole lines" : " on") : "None";
     const ot = [el.meta, el.annots, el.links, el.extras, el.hidden].filter((x) => x.checked).length;
     $("#o-other-s").textContent = ot ? ot + " on" : "None";
   }
@@ -2091,9 +2098,9 @@
     if (n(el.bottom.value)) out.push("Footer " + n(el.bottom.value) + "%");
     const a = parseRegionsLenient(el.regions.value).length;
     if (a) out.push(a + (a > 1 ? " areas" : " area"));
-    if (el.header.value.trim()) out.push("Header text");
-    if (el.footer.value.trim()) out.push("Footer text");
-    if (el.watermark.value.trim()) out.push("Watermark text");
+    if (el.header.value.trim()) out.push(el.wholeMargins.checked ? "Header lines" : "Header text");
+    if (el.footer.value.trim()) out.push(el.wholeMargins.checked ? "Footer lines" : "Footer text");
+    if (el.watermark.value.trim()) out.push(el.wholeWatermarks.checked ? "Watermark lines" : "Watermark text");
     if (el.imgWm.checked || el.xrefs.value.trim()) out.push("Image watermarks");
     return out;
   }
@@ -2248,10 +2255,11 @@
    * ------------------------------------------------------------------ */
   const batch = { items: [], seq: 0 };
   const SINGLE_FIELDS = ["file", "inPath", "cleanPath", "cleanName", "locked", "unlocked", "ucKey", "pw", "pages", "page", "previewSrc"];
-  const OPT_KEYS = ["top", "bottom", "regions", "header", "footer", "watermark", "customText", "imgWm", "xrefs", "meta", "annots", "links", "extras", "hidden"];
+  const OPT_KEYS = ["top", "bottom", "regions", "header", "footer", "wholeMargins", "wholeWatermarks", "watermark", "customText", "imgWm", "xrefs", "meta", "annots", "links", "extras", "hidden"];
   function snapOptions() { const s = readSettings(); return Object.fromEntries(OPT_KEYS.map((k) => [k, s[k]])); }
   function applyOptions(o) {
     el.top.value = o.top; el.bottom.value = o.bottom; el.regions.value = o.regions; el.header.value = o.header; el.footer.value = o.footer;
+    el.wholeMargins.checked = !!o.wholeMargins; el.wholeWatermarks.checked = !!o.wholeWatermarks;
     el.watermark.value = o.watermark; el.customText.value = o.customText || ""; resizeCustomTextField(); el.imgWm.checked = !!o.imgWm; el.xrefs.value = o.xrefs;
     el.meta.checked = true; el.annots.checked = !!o.annots; el.links.checked = !!o.links; el.extras.checked = true; el.hidden.checked = !!o.hidden;
     syncRange(el.top, el.topRange); syncRange(el.bottom, el.bottomRange); renderOverlay(); renderXrefChips();
@@ -2440,7 +2448,7 @@
     });
     $("#bpw-report").textContent = "";
     openModal("modal-bpw");
-    setTimeout(() => $("#bpw-all").focus(), 120);
+    $("#modal-bpw .sheet-body").scrollTop = 0;
   }
   function addSpareSlot() {
     const row = document.createElement("div"); row.className = "bpw-slot";
@@ -2450,12 +2458,77 @@
     x.addEventListener("click", () => row.remove());
     row.append(plus, inp, x); $("#bpw-spare").append(row); inp.focus();
   }
+  // Compare names only. Never normalize or score the password itself.
+  function passwordName(name) {
+    const stem = name.normalize("NFKC").trim().replace(/\.pdf$/i, "")
+      .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").toLowerCase();
+    const number = stem.match(/^(\d+)[^\p{L}\p{N}]+/u);
+    const body = stem.slice(number?.[0].length || 0).replace(/[^\p{L}\p{N}]/gu, "");
+    const pairs = new Map();
+    for (let i = 1; i < body.length; i++) {
+      const pair = body.slice(i - 1, i + 1);
+      pairs.set(pair, (pairs.get(pair) || 0) + 1);
+    }
+    const rest = stem.slice(number?.[0].length || 0);
+    return { number: number?.[1].replace(/^0+(?=\d)/, ""), body, pairs,
+      words: rest.match(/\p{L}+|\d+/gu) || [], digits: rest.match(/\d+/g) || [] };
+  }
+
+  function orderedWords(query, file) {
+    // Allow "Math" for "Mathematical" and omitted words, in the original order.
+    let j = 0;
+    for (const word of file) {
+      const q = query[j];
+      if (word === q || (q.length >= 4 && word.startsWith(q))) j++;
+      if (j === query.length) return true;
+    }
+    return false;
+  }
+
+  function minorTypo(a, b) {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    if (a.length !== b.length) return a.slice(i + Number(a.length > b.length)) === b.slice(i + Number(b.length > a.length));
+    return a.slice(i + 1) === b.slice(i + 1) ||
+      (a[i] === b[i + 1] && b[i] === a[i + 1] && a.slice(i + 2) === b.slice(i + 2));
+  }
+
+  function closePasswordName(prefix, files) {
+    const query = passwordName(prefix);
+    if (query.body.length < 4) return;
+    let best = 0, second = 0, index;
+    const numbered = files.some(file => file.number);
+    files.forEach((file, i) => {
+      if (query.number && numbered && query.number !== file.number) return;
+      if (query.digits.some((n, j) => n !== file.digits[j])) return;
+      let score = 0;
+      if (file.body === query.body) score = 1;
+      else if (query.body.length >= 8 && file.body.includes(query.body)) {
+        score = .9 + .1 * query.body.length / file.body.length;
+      } else if (query.body.length >= 8 && query.words.length >= 2 && orderedWords(query.words, file.words)) {
+        score = .89;
+      } else if (query.body.length >= 5 && file.body.length >= 5) {
+        // Multiset Dice similarity tolerates minor spelling and spacing changes.
+        let common = 0;
+        for (const [pair, count] of query.pairs) common += Math.min(count, file.pairs.get(pair) || 0);
+        score = 2 * common / (query.body.length + file.body.length - 2);
+        if (score < .85 && minorTypo(query.body, file.body)) score = .85;
+      }
+      if (score > best) { second = best; best = score; index = i; }
+      else second = Math.max(second, score);
+    });
+    if (best >= .80 && best - second >= .065) return index;
+  }
+
   // Match complete filenames before treating punctuation as a separator.
   function matchPasswordList(text, names) {
     const key = name => name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
     const unnumber = name => name.replace(/^\d+\\?[.)]\s*/, "");
-    const index = new Map();
+    const index = new Map(), filenames = new Map();
     names.forEach((name, i) => {
+      const full = key(name);
+      filenames.set(full, filenames.has(full) ? null : i);
       for (const alias of [name, unnumber(name)]) {
         for (const value of [alias, alias.replace(/\.pdf$/i, "")]) {
           const k = key(value);
@@ -2463,48 +2536,152 @@
         }
       }
     });
-    const matches = new Map();
-    let total = 0;
-    for (const raw of text.split(/\r\n?|\n/)) {
-      const line = raw.trimStart();
-      if (!line.trim()) continue;
-      total++;
-      let found;
-      for (const sep of line.matchAll(/[-–—.:=,|\t]/g)) {
-        const prefix = line.slice(0, sep.index).trim();
-        const id = [prefix, unnumber(prefix)].map(key).find(k => index.has(k));
-        if (id) found = { i: index.get(id), password: line.slice(sep.index + 1).trimStart() };
+    const files = names.map(passwordName);
+    function lookup(prefix, fuzzy) {
+      prefix = prefix.trim().replace(/^"(.*)"$/, "$1");
+      const literal = key(prefix);
+      if (filenames.has(literal)) return { i: filenames.get(literal) };
+      if (index.has(literal)) return { i: index.get(literal) };
+      const alias = key(unnumber(prefix));
+      if (alias !== literal && !files.some(file => file.number) && index.has(alias)) return { i: index.get(alias) };
+      if (fuzzy && prefix.length <= 512) {
+        const i = closePasswordName(prefix, files);
+        if (i !== undefined) return { i, close: true };
       }
-      if (!found || found.i === null || !found.password) continue;
-      const { i, password } = found;
-      matches.set(i, matches.has(i) ? null : password);
     }
-    return { matches, total };
+    const matches = new Map(), suggested = new Set();
+    const skipped = [], lines = new Map();
+    const entries = text.split(/\r\n?|\n|\u2028|\u2029/).map((raw, n) => ({ line: raw.trimStart(), n })).filter(e => e.line);
+    function parse(line) {
+      const exact = lookup(line, false);
+      if (exact) return exact;
+      const spaced = /^(.{1,512}?\.pdf)\s+([^\s:=,|–—-].*)$/i.exec(line);
+      if (spaced) {
+        const hit = lookup(spaced[1], true);
+        if (hit) return { ...hit, password: spaced[2] };
+      }
+      // Look for an exact name before trying shorter prefixes inside it.
+      const separators = [...line.slice(0, 1024).matchAll(/[:=,|\t]|\s[-–—]\s|[–—]|[-.]/g)];
+      let found;
+      for (const sep of separators) {
+        const hit = lookup(line.slice(0, sep.index), false);
+        if (hit) found = { ...hit, password: line.slice(sep.index + sep[0].length).trimStart() };
+      }
+      // A dash in a filename is common. For suggested matches, accept a
+      // spaced separator or one immediately after .pdf. Stop before the
+      // password so punctuation inside it survives unchanged.
+      if (!found) {
+        for (const sep of separators) {
+          const prefix = line.slice(0, sep.index);
+          if ((sep[0] === "." || sep[0] === "-") && !/\.pdf$/i.test(prefix)) continue;
+          const hit = lookup(prefix, true);
+          if (hit) return { ...hit, password: line.slice(sep.index + sep[0].length).trimStart() };
+          if (/[:=|\t]/.test(sep[0])) break;
+        }
+      }
+      if (!/[:=|\t]/.test(line) && /\.pdf\s*$/i.test(line)) return lookup(line, true);
+      return found || (!/[:=|\t]/.test(line) && lookup(line, true));
+    }
+    for (let pos = 0; pos < entries.length; pos++) {
+      const { n, line } = entries[pos];
+      const found = parse(line);
+      if (found && found.i != null && !found.password && pos + 1 < entries.length) {
+        const next = entries[pos + 1].line;
+        const label = /^(?:password|pass|pw)\s*[:=]\s*/i.exec(next);
+        if (label || (!parse(next) && !/\.pdf\b|\s[-:=|]\s|\t/i.test(next))) {
+          found.password = next.slice(label?.[0].length || 0);
+          pos++;
+        }
+      }
+      if (!found || found.i === null || !found.password) { skipped.push(n + 1); continue; }
+      const { i, password } = found;
+      if (lines.has(i)) {
+        suggested.delete(i);
+        if (matches.delete(i)) skipped.push(lines.get(i));
+        skipped.push(n + 1);
+      } else {
+        lines.set(i, n + 1);
+        matches.set(i, password);
+        if (found.close) suggested.add(i);
+      }
+    }
+    return { matches, skipped, suggested };
   }
   const pasteBox = $("#bpw-import");
-  pasteBox.addEventListener("input", () => {
-    const text = pasteBox.value;
+  const listToggle = $("#bpw-toggle"), listPanel = $("#bpw-panel");
+  function expandPasswordList(open) {
+    listPanel.hidden = !open;
+    listToggle.setAttribute("aria-expanded", String(open));
+    if (open) listPanel.scrollIntoView({ block: "nearest" });
+  }
+  listToggle.addEventListener("click", () => expandPasswordList(listPanel.hidden));
+  pasteBox.classList.add("masked");
+  $("#bpw-show").addEventListener("change", e => pasteBox.classList.toggle("masked", !e.target.checked));
+  $("#modal-bpw").addEventListener("modalclose", () => {
+    expandPasswordList(false);
     pasteBox.value = "";
-    if ($("#bpw-ok").disabled) return;
-    const rows = $$("#bpw-list .bpw-row").filter(row => !row.querySelector("input").disabled);
-    const { matches, total } = matchPasswordList(text, rows.map(row => row.querySelector(".bpw-main span").textContent));
-    let filled = 0;
-    for (const [i, password] of matches) {
-      if (!password) continue;
-      rows[i].querySelector("input").value = password;
-      const status = rows[i].querySelector("small");
-      status.className = "";
-      status.textContent = "Password filled";
-      filled++;
+    pasteBox.classList.add("masked");
+    $("#bpw-show").checked = false;
+    $("#bpw-all").value = "";
+    $("#bpw-all").type = "password";
+    $("#bpw-spare").replaceChildren();
+    $("#bpw-list").replaceChildren();
+    $("#bpw-report").textContent = "";
+  });
+  async function readPasswordClipboard() {
+    const text = NATIVE?.pastePasswordText?.();
+    return text ?? navigator.clipboard.readText();
+  }
+  $("#bpw-paste-list").addEventListener("click", async () => {
+    if (pasteBox.readOnly) return;
+    pasteBox.focus();
+    try {
+      const text = await readPasswordClipboard();
+      if (pasteBox.readOnly || $("#modal-bpw").hidden) return;
+      if (!text) return toast("Clipboard is empty.", true);
+      pasteBox.setRangeText(text, pasteBox.selectionStart, pasteBox.selectionEnd, "end");
+      pasteBox.dispatchEvent(new Event("input"));
+    } catch {
+      toast("Use Ctrl+V or press and hold in the list to paste.", true);
     }
-    $("#bpw-report").textContent = filled + " of " + rows.length + " PDFs filled." +
-      (total > filled ? " Skipped " + (total - filled) + " unmatched, incomplete or duplicate lines." : "");
+  });
+  function updatePasswordList(apply) {
+    // Keep all filenames in the index during retries. An unlocked PDF's
+    // alias must never be reassigned to a different, still locked PDF.
+    const rows = $$("#bpw-list .bpw-row");
+    const { matches, skipped, suggested } = matchPasswordList(pasteBox.value, rows.map(row => row.querySelector(".bpw-main span").textContent));
+    if (apply) rows.forEach((row, i) => {
+      const input = row.querySelector("input"), status = row.querySelector("small");
+      if (input.disabled) return;
+      // Never erase a password entered directly into a PDF's own field.
+      if (!input.hasAttribute("data-imported") && input.value) return;
+      input.value = matches.get(i) || "";
+      input.toggleAttribute("data-imported", matches.has(i));
+      status.className = "";
+      status.textContent = suggested.has(i) ? "Close filename match · Check this password" : input.value ? "Password filled" : "Locked";
+    });
+    const pending = rows.filter(row => !row.querySelector("input").disabled);
+    const filled = pending.filter(row => row.querySelector("input").value).length;
+    const review = rows.filter((row, i) => suggested.has(i) && row.querySelector("input[data-imported]:enabled"))
+      .map(row => "#" + row.querySelector(".b-num").textContent);
+    $("#bpw-report").textContent = !pasteBox.value ? "" : filled + " of " + pending.length + " PDFs filled." +
+      (review.length ? " Check close matches " + review.slice(0,8).join(", ") + (review.length > 8 ? "…" : ".") : "") +
+      (skipped.length ? " Check lines " + skipped.sort((a,b) => a-b).slice(0,8).join(", ") +
+        (skipped.length > 8 ? "…" : "") + ". Use a unique filename and a password." : " Press Unlock all to continue.");
+  }
+  pasteBox.addEventListener("input", () => updatePasswordList(true));
+  $("#bpw-list").addEventListener("input", e => {
+    e.target.removeAttribute("data-imported");
+    const status = e.target.closest("li").querySelector("small");
+    status.className = "";
+    status.textContent = e.target.value ? "Entered manually" : "Locked";
+    updatePasswordList(false);
   });
   $("#bpw-add").addEventListener("click", addSpareSlot);
   $("#bpw-show").addEventListener("change", (e) => { $$("#modal-bpw input[type=password], #modal-bpw input[type=text]").forEach((i) => { if (i.id !== "bpw-show") i.type = e.target.checked ? "text" : "password"; }); });
   $("#bpw-ok").addEventListener("click", async () => {
     if (state.busy) return;
-    const btn = $("#bpw-ok"); btn.disabled = true;
+    const btn = $("#bpw-ok"); pasteBox.readOnly = btn.disabled = true;
     const spares = [$("#bpw-all").value, ...$$("#bpw-spare input").map((i) => i.value)];
     try {
       for (const row of $$("#bpw-list .bpw-row")) {
@@ -2518,12 +2695,18 @@
         st.textContent = ok ? "Unlocked" : "Wrong password"; st.className = ok ? "ok" : "bad";
         if (ok) row.querySelector("input").disabled = true;
       }
-    } finally { btn.disabled = false; renderBatch(); }
+    } finally { pasteBox.readOnly = btn.disabled = false; updatePasswordList(false); renderBatch(); }
     if (!batch.items.some(isLocked)) { $("#bpw-all").value = ""; closeModal($("#modal-bpw")); toast("All PDFs unlocked"); }
   });
   $("#bpw-all").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#bpw-ok").click(); });
   $("#bpw-paste").addEventListener("click", async () => {
-    try { const t = await navigator.clipboard.readText(); if (t) $("#bpw-all").value = t.trim(); else toast("Clipboard is empty.", true); }
+    if (pasteBox.readOnly) return;
+    try {
+      const t = await readPasswordClipboard();
+      if ($("#modal-bpw").hidden || pasteBox.readOnly) return;
+      if (t) $("#bpw-all").value = t;
+      else toast("Clipboard is empty.", true);
+    }
     catch (e) { toast("Press and hold in the box to paste.", true); }
     $("#bpw-all").focus();
   });

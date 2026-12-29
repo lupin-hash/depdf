@@ -1,6 +1,6 @@
 """Windows x64 build. Run from the checkout root with Python 3.10+."""
 from pathlib import Path
-import os, hashlib, shutil, subprocess, struct, zipfile, urllib.request, sys, re
+import os, hashlib, shutil, subprocess, zipfile, urllib.request, sys, re
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
@@ -15,9 +15,6 @@ assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version)
 if not key or ("<D>" in key or '"' in key or "\n" in key or not re.fullmatch(r"<RSAKeyValue><Modulus>[A-Za-z0-9+/=]+</Modulus><Exponent>[A-Za-z0-9+/=]+</Exponent></RSAKeyValue>", key)):
     raise ValueError("Expected RSA public XML only")
 (cache/"Build.cs").write_text(f'[assembly:System.Reflection.AssemblyVersion("{version}")]\nstatic class Build {{ public const string UpdateKey="{key}"; }}')
-png = Path("www/icons/icon-192.png").read_bytes()
-(cache/"app.ico").write_bytes(struct.pack("<HHHBBBBHHII",0,1,1,192,192,0,0,1,32,len(png),22)+png)
-
 def archive(name, url, digest):
     dest = cache / (name + ".zip")
     if not dest.exists():
@@ -28,7 +25,7 @@ def archive(name, url, digest):
 
 def compile_app(dest, files, refs, extra=()):
     subprocess.run([csc, "/nologo","/codepage:65001","/target:winexe","/platform:x64","/optimize+",
-        "/win32icon:build/exe/app.ico","/out:"+str(dest), *extra, *["/r:"+str(x) for x in refs],
+        "/win32icon:windows/desktop/DePDF.ico","/out:"+str(dest), *extra, *["/r:"+str(x) for x in refs],
         cache/"Build.cs",src/"Shared.cs",*[src/x for x in files]],check=True)
 
 if "--fast" in sys.argv and "--app" not in sys.argv:
